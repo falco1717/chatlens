@@ -150,7 +150,9 @@ class Channel {
       while ((i = this.buf.indexOf('\n')) >= 0) {
         const line = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
         const w = this.waiters.shift();
-        if (w) w.resolve(JSON.parse(line));
+        if (!line.trim()) continue;
+        let msg; try { msg = JSON.parse(line); } catch { log('ignored non-JSON line from the server:', line.slice(0, 200)); continue; }
+        if (w) w.resolve(msg);
       }
     });
     this.proc.stderr.setEncoding('utf8');
@@ -466,7 +468,7 @@ async function main() {
     try { if (Date.now() - fs.statSync(full).mtimeMs > 7 * 24 * 3600e3) fs.rmSync(full, { recursive: true, force: true }); } catch { /* */ }
   }
   if (!CFG.host && !(CFG.server && CFG.token)) { log('No server configured: pair this PC from ChatLens (Settings > PCs), or set "host" in', path.join(STATE_DIR, 'config.json')); process.exitCode = 2; return; }
-  if (!takeLock()) { log('another sync agent is running; exiting'); return; }
+  if (!takeLock()) { log('another sync agent is running; exiting'); process.exitCode = 4; return; }
   let backoff = 5000;
   for (;;) {
     try {
@@ -486,4 +488,7 @@ async function main() {
   try { if (Number(fs.readFileSync(LOCK, 'utf8')) === process.pid) fs.unlinkSync(LOCK); } catch { /* */ }
 }
 
-main();
+// Anything unexpected: write it to the log and exit; the launcher starts us again.
+process.on('uncaughtException', (e) => { log('crashed:', e?.stack || e); process.exit(1); });
+process.on('unhandledRejection', (e) => { log('crashed (unhandled promise):', e?.stack || e); process.exit(1); });
+main().then(() => process.exit(process.exitCode || 0));
