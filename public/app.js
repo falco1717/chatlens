@@ -243,6 +243,7 @@ function renderHeader() {
   $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
   setReplyBusy(!!(state.pending && !state.pending.done && state.pending.sessionId === c.session_id));
   if (state.pending) drawPending(true);
+  else resumeInline(c.session_id);
   updateLivePill();
   scheduleTail(true);
   $('#chatHeader').classList.remove('tools-open'); $('#btnTools').setAttribute('aria-expanded', 'false');
@@ -1411,3 +1412,39 @@ document.addEventListener('drop', (e) => {
   if (t === 'prompt') openClaude();
   addFiles(t, e.dataTransfer.files);
 });
+
+// ---------------- picking a running reply back up ----------------
+// Replies run on the server, not in the page. If the page went away (tab closed,
+// phone killed the browser) and the chat is opened again while its reply is
+// still going, show it streaming at the bottom again instead of waiting silently.
+async function resumeInline(sessionId) {
+  try { state.convs = await api('/api/conversations'); } catch { return; }
+  const run = state.convs.find((x) => x.mode === 'pc' && x.sessionId === sessionId && x.running);
+  if (!run || state.pending || state.chat?.session_id !== sessionId) return;
+  let conv;
+  try { conv = await api(`/api/conversations/${run.id}`); } catch { return; }
+  if (!conv.running || state.pending || state.chat?.session_id !== sessionId) return;
+  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
+  const text = lastUser?.text || '';
+  // If the PC already wrote your message into the chat, the inline view starts there.
+  const ents = state.chat.entries;
+  let startTotal = ents.length;
+  for (let k = ents.length - 1; k >= Math.max(0, ents.length - 30); k--) {
+    const e = ents[k];
+    if (e.role === 'user' && !e.meta && (e.text || '').startsWith(text.slice(0, 200))) { startTotal = k; break; }
+  }
+  if (startTotal < state.rendered) {
+    for (let k = startTotal; k < state.rendered; k++) document.getElementById('e' + k)?.remove();
+    state.rendered = startTotal;
+  }
+  const reply = { role: 'assistant', text: '', tools: [], _live: true };
+  state.pending = { sessionId, conv, text, reply, files: lastUser?.attachments, startTotal, status: 'Still running…', done: false };
+  setReplyBusy(true);
+  drawPending(true);
+  follow(conv, reply, null, {
+    inline: true,
+    status: (t) => { if (state.pending) { state.pending.status = t; drawPending(); } },
+    update: () => drawPending(),
+    finish: () => finishPending(),
+  });
+}
