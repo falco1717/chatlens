@@ -577,7 +577,7 @@ a.kv.link:hover { background: var(--panel2); }
 .dRefresh { margin-top: 8px; align-self: flex-start; font-size: 12.5px; min-height: 30px; padding: 4px 12px; }
 #deskRefresh { max-width: 760px; margin: 0 auto 6px; }
 /* Send as me sits on the settings line under the box; predicted reply chip (phones) */
-.cbMeta .asMe { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.cbMeta .asMe { background: none; box-shadow: none; display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .cbMeta .asMe.hidden { display: none; }
 .cbMeta .asMe:has(input:checked) { color: var(--text); }
 .cbMeta .asMe input { margin: 0; accent-color: var(--accent); }
