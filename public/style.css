@@ -461,3 +461,116 @@ button.group.folder:hover { color: var(--text); }
   .item.drow .t { font-size: 15.5px; }
   .item.drow { min-height: 44px; }
 }
+
+/* ---- desktop-app parity, part 2 (2026-12-15): pictures, reply box, side panel, new chat ---- */
+.sideNav { padding: 0 8px 6px; }
+.navItem { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 14.5px; }
+.navItem:hover { background: var(--panel2); }
+.navItem svg { width: 18px; height: 18px; }
+body.new-chat .navItem { background: var(--accent-soft); }
+
+/* reply box: one rounded box (pictures, text, buttons) with the settings line under it */
+.composerBox.desk { flex-direction: column; align-items: stretch; gap: 0; border-radius: 16px; padding: 10px 8px 6px 14px; }
+.composerBox.desk:has(.attachBtn) { padding-left: 14px; }
+.composerBox.desk textarea { padding: 4px 2px 8px; min-height: 26px; }
+.composerBox.desk .files { max-width: none; margin: 0; justify-content: flex-start; }
+.composerBox.desk .files:not(:empty) { margin-bottom: 8px; }
+.composerBox.desk .fileChip { box-shadow: none; }
+.cbRow { display: flex; align-items: center; gap: 4px; }
+.cbRow .fill, .cbMeta .fill, .sideTabs .fill, .sideSec summary .fill, .dStatus .fill { flex: 1; }
+.composerBox.desk .attachBtn { margin-left: -8px; align-self: center; }
+.composerBox.desk .attachBtn svg { width: 20px; height: 20px; }
+.micBtn { width: 34px; height: 34px; min-height: 34px; padding: 0; border-radius: 50%; background: transparent; border: 0; color: var(--muted); flex-shrink: 0; }
+.micBtn:hover { color: var(--text); background: var(--panel2); }
+.micBtn svg { width: 19px; height: 19px; }
+.micBtn.rec { color: #fff; background: var(--err); animation: recPulse 1.2s ease-in-out infinite; }
+@keyframes recPulse { 50% { opacity: .55; } }
+.cbMeta { display: flex; align-items: center; gap: 2px; max-width: 760px; margin: 6px auto 0; font-size: 13px; color: var(--muted); min-width: 0; }
+.envChip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding-left: 4px; }
+.envChip svg { width: 15px; height: 15px; flex-shrink: 0; }
+select.ghost { background: transparent; border: 0; color: var(--muted); font-size: 13px; padding: 3px 4px; border-radius: 8px; width: auto; min-height: 28px; cursor: pointer; flex-shrink: 0; }
+select.ghost:hover, select.ghost:focus { background: var(--panel2); color: var(--text); }
+select.ghost.perm.danger { color: #c9901a; }
+#replyBar.mode-ask #replyPerm { display: none; }
+#replyBar.newMode .replyHead { display: none; }
+#composer .cbMeta { display: none; }
+
+/* pictures waiting in the box */
+.fileThumb { position: relative; width: 96px; height: 96px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--panel2); flex-shrink: 0; }
+.fileThumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fileThumb.uploading img { opacity: .5; }
+.fileThumb.error { border-color: var(--err); }
+.fileThumb .ftNote { position: absolute; left: 6px; bottom: 4px; font-size: 11px; color: #fff; text-shadow: 0 1px 2px #000; }
+.fileThumb .fx { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; min-height: 22px; padding: 0; border-radius: 50%; border: 0; background: rgba(0,0,0,.65); color: #fff; opacity: 0; }
+.fileThumb:hover .fx, .fileThumb .fx:focus-visible { opacity: 1; }
+@media (hover: none) { .fileThumb .fx { opacity: 1; } }
+.fileThumb .fx svg { width: 11px; height: 11px; }
+
+/* pictures in messages: above your bubble, like the app */
+.imgs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 0 0 8px; }
+.thumb { padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--panel2); cursor: zoom-in; min-height: 0; }
+.thumb img { display: block; height: 150px; width: auto; max-width: 260px; object-fit: cover; }
+#messages .imgs { justify-content: flex-end; margin-top: 6px; }
+#messages .thumb img { height: 110px; }
+#lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+#lightbox.hidden { display: none; }
+#lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: var(--shadow); }
+
+/* side panel: Details (like the app's right side) or the assistant */
+.sideTabs { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px; padding-top: calc(10px + var(--safe-t)); border-bottom: 1px solid var(--border); }
+.sideTabs [data-side] { background: transparent; border: 0; color: var(--muted); font-size: 13.5px; padding: 6px 10px; border-radius: 8px; min-height: 32px; }
+.sideTabs [data-side]:hover { color: var(--text); background: var(--panel2); }
+.sideTabs [data-side].on { color: var(--text); background: var(--panel2); font-weight: 600; }
+#claude.side-details > :not(.sideTabs):not(#details) { display: none !important; }
+#claude.side-assistant > #details { display: none; }
+#claude.side-assistant .panelHead #btnCloseClaude { display: none; }
+.details { flex: 1; overflow: auto; padding: 6px 6px 20px; font-size: 13.5px; }
+.dEmpty { color: var(--muted); padding: 28px 16px; line-height: 1.5; }
+.dEmpty b { color: var(--text); }
+.dStatus { display: flex; align-items: center; gap: 2px; padding: 8px 10px 10px; font-size: 13px; }
+.ldot.off { background: var(--border); }
+.sideSec { border-top: 1px solid var(--border); }
+.sideSec summary { list-style: none; display: flex; align-items: center; gap: 6px; padding: 11px 10px; cursor: pointer; border-radius: 8px; }
+.sideSec summary::-webkit-details-marker { display: none; }
+.sideSec summary:hover { background: var(--panel2); }
+.sideSec .sTitle { font-weight: 600; font-size: 14px; }
+.sideSec .chev { width: 14px; height: 14px; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
+.sideSec[open] .chev { transform: none; }
+.sideSec .sVal { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.sBody { padding: 0 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.sBody .planCard { margin: 0; }
+.sBody .filesCard { margin: 0; max-width: none; }
+.kv { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; padding: 4px 0; min-width: 0; }
+.kv span { color: var(--muted); flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv b { font-weight: 500; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv b.path { font-family: ui-monospace, Consolas, monospace; font-size: 12px; direction: rtl; }
+a.kv.link { text-decoration: none; color: inherit; border-radius: 6px; padding: 5px 6px; margin: 0 -6px; }
+a.kv.link span { color: var(--text); }
+a.kv.link:hover { background: var(--panel2); }
+.kv b.pr { font-size: 11.5px; text-transform: capitalize; color: #a371f7; }
+.kv b.pr.open { color: #3fb950; }
+.kv b.pr.closed { color: var(--err); }
+.bgRow { display: flex; align-items: center; gap: 8px; padding: 6px; margin: 0 -6px; border-radius: 6px; text-decoration: none; color: inherit; min-width: 0; }
+.bgRow:hover { background: var(--panel2); }
+.bgDot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.bgRow.running .bgDot { background: var(--accent); animation: recPulse 1.2s ease-in-out infinite; }
+.bgRow.completed .bgDot { background: #3fb950; }
+.bgRow.failed .bgDot, .bgRow.killed .bgDot { background: var(--err); }
+.bgLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bgWhen { color: var(--muted); font-size: 12px; flex-shrink: 0; }
+
+/* new chat page */
+.newChat { max-width: 760px; margin: 12vh auto 0; padding: 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.newChat h1 { font-size: 26px; font-weight: 600; margin: 0; }
+.newChat p { margin: 0 0 6px; }
+.ncRow { display: flex; align-items: center; gap: 10px; }
+.ncRow span { color: var(--muted); font-size: 13.5px; }
+.ncRow select { flex: 1; min-width: 0; }
+@media (max-width: 759px) {
+  .newChat { margin-top: 6vh; }
+  .cbMeta { gap: 0; font-size: 12.5px; }
+  .envChip { display: none; }
+  .fileThumb { width: 76px; height: 76px; }
+  .thumb img { height: 120px; max-width: 200px; }
+}
+#claude .panelHead { padding-top: 6px; }

@@ -119,7 +119,9 @@ function deskMeta(j) {
   return {
     desktopId: j.sessionId, title: j.title, archived: !!j.isArchived,
     createdAt: j.createdAt, lastActivityAt: j.lastActivityAt, lastUserAt: j.latestUserFrameAt || null,
-    model: j.model, effort: j.effort,
+    model: j.model, effort: j.effort, perm: j.permissionMode || null,
+    connectors: (Array.isArray(j.remoteMcpServersConfig) ? j.remoteMcpServersConfig : []).map((c) => ({ id: c.uuid, name: c.name })).filter((c) => c.name),
+    branches: Array.isArray(j.workedBranches) ? j.workedBranches : [],
     folder: j.folderPlace?.cwd || j.originCwd || j.cwd || null,
     parent: j.spawnedFrom?.sessionId || j.forkedFromSessionId || null,
     prior: j.priorCliSessionIds || [],
@@ -218,12 +220,25 @@ function attachmentNote(files) {
   if (!files.length) return '';
   return '\n\n[Attached files — open them with the Read tool]\n' + files.map((f) => `- ${f.path} (${f.type || 'file'}, ${kb(f.size)})`).join('\n');
 }
-function cliArgs({ sessionId, model, effort, fullTools }, extraDirs = []) {
-  const a = ['-p', '--resume', sessionId, '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+// Pictures go into the message itself (as in the desktop app), so the chat shows
+// them; other files are saved to disk and Claude is told where.
+const IMG_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+const IMG_MAX = 3.75 * 1024 * 1024; // the API's 5 MB limit, after base64
+const isImage = (f) => IMG_TYPES.test(f.type || '') && f.size <= IMG_MAX;
+function stdinFor(prompt, images) {
+  if (!images.length) return prompt;
+  const content = images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } }));
+  content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
+  return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
+}
+function cliArgs({ sessionId, newSession, model, effort, fullTools, permission }, extraDirs = [], streamIn = false) {
+  const a = ['-p', ...(newSession ? ['--session-id', sessionId] : ['--resume', sessionId]), '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
   if (model) a.push('--model', model);
   if (effort) a.push('--effort', effort);
-  if (fullTools) a.push('--dangerously-skip-permissions');
+  if (permission === 'acceptEdits' || permission === 'plan') a.push('--permission-mode', permission);
+  else if (fullTools || permission === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
+  if (streamIn) a.push('--input-format', 'stream-json');
   for (const d of extraDirs) a.push('--add-dir', d); // so Claude may read attached files
   return a;
 }
@@ -289,12 +304,17 @@ async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
   // Open in the desktop app: relay the message into that live window instead of running it here.
-  // Attached files: save them under this agent's folder and point Claude at them.
+  const live = await liveSessions();
+  const desk = !job.newSession && live.find((s) => s.sessionId === job.sessionId && s.entrypoint === 'claude-desktop');
+  const relaying = !!desk && !job.asMe;
+  // Pictures ride inside the message unless it's relayed; other files are saved here.
+  const images = relaying ? [] : (job.attachments || []).filter(isImage);
+  const toSave = (job.attachments || []).filter((f) => !images.includes(f));
   let extraDirs = [];
-  if (job.attachments?.length) {
+  if (toSave.length) {
     const dir = path.join(STATE_DIR, 'uploads', job.id);
     fs.mkdirSync(dir, { recursive: true });
-    const saved = job.attachments.map((f) => {
+    const saved = toSave.map((f) => {
       const name = path.basename(String(f.name || 'file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'file';
       const full = path.join(dir, name);
       fs.writeFileSync(full, Buffer.from(f.data || '', 'base64'));
@@ -304,23 +324,23 @@ async function runJob(ch, job) {
     extraDirs = [dir];
     log('job', job.id, 'saved', saved.length, 'attached file(s) in', dir);
   }
-  const live = await liveSessions();
-  const desk = live.find((s) => s.sessionId === job.sessionId && s.entrypoint === 'claude-desktop');
-  if (desk && !job.asMe) {
+  if (relaying) {
     log('job', job.id, 'relaying into desktop chat', JSON.stringify(desk.name), `(${desk.status})`);
     const r = await relayToDesktop({ entry: desk, others: live, text: job.prompt, claudeExe: CFG.claude });
     log('job', job.id, r.ok ? 'relayed' : 'relay failed:', r.ok ? '' : r.detail);
     await send({ type: 'chatlens_relay', ok: r.ok, detail: r.detail, exact: r.exact, name: desk.name, status: desk.status });
     return send({ type: 'chatlens_exit', code: 0, relayed: true });
   }
-  if (!job.cwd || !fs.existsSync(job.cwd)) return fail(`The chat's folder no longer exists on this PC: ${job.cwd}`);
+  if (!job.cwd || !fs.existsSync(job.cwd)) return fail(job.newSession ? `That folder doesn't exist on this PC: ${job.cwd}` : `The chat's folder no longer exists on this PC: ${job.cwd}`);
   // One writer per transcript: take the chat over from the desktop app if it's idle there, never if busy.
-  const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
-  if (blocked) return fail(blocked);
-  log('job', job.id, 'continuing session', job.sessionId, 'in', job.cwd);
-  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  if (!job.newSession) {
+    const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
+    if (blocked) return fail(blocked);
+  }
+  log('job', job.id, job.newSession ? 'starting new session' : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
+  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs, images.length > 0), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   jobsRunning.set(job.id, proc);
-  proc.stdin.end(job.prompt);
+  proc.stdin.end(stdinFor(job.prompt, images));
   // Forward stdout in small batches of whole lines.
   let pending = '', stderr = '', timer = null;
   const flush = () => {
