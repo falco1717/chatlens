@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
-import { refreshDesktopApp, desktopSidebar } from '../lib/desktop.mjs';
+import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -376,7 +376,9 @@ async function runJob(ch, job) {
     clearTimeout(timer); pending += '\n'; flush();
     jobsRunning.delete(job.id);
     log('job', job.id, 'finished, code', code);
-    send({ type: 'chatlens_exit', code, stderr });
+    // A chat started from ChatLens: add it to the desktop app's sidebar too.
+    const add = job.newSession && job.addToDesktop && code === 0 ? addToDesktopApp(job.sessionId).then((r) => log('job', job.id, r.ok ? 'added the new chat to the desktop app' : 'could not add it to the desktop app: ' + r.detail)) : Promise.resolve();
+    add.finally(() => send({ type: 'chatlens_exit', code, stderr }));
   });
 }
 
