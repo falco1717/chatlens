@@ -232,7 +232,7 @@ function stdinFor(prompt, images) {
   content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
   return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 }
-function cliArgs({ sessionId, newSession, model, effort, fullTools, permission }, extraDirs = [], streamIn = false) {
+function cliArgs({ sessionId, newSession, model, effort, fullTools, permission, ultracode }, extraDirs = [], streamIn = false) {
   const a = ['-p', ...(newSession ? ['--session-id', sessionId] : ['--resume', sessionId]), '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
   if (model) a.push('--model', model);
   if (effort) a.push('--effort', effort);
@@ -240,6 +240,8 @@ function cliArgs({ sessionId, newSession, model, effort, fullTools, permission }
   else if (fullTools || permission === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
   if (streamIn) a.push('--input-format', 'stream-json');
+  // Ultracode is a setting; the "ultracode" word in a -p prompt does not switch it on.
+  if (ultracode) a.push('--settings', JSON.stringify({ ultracode: true }));
   for (const d of extraDirs) a.push('--add-dir', d); // so Claude may read attached files
   return a;
 }
