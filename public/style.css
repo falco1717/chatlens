@@ -395,3 +395,69 @@ details.tool.err summary { color: var(--err); }
 .msgFiles { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-top: 4px; }
 .msgFiles span { font-size: 11.5px; background: var(--panel2); border-radius: 8px; padding: 2px 8px; color: var(--muted); }
 .dropHint { position: fixed; inset: 0; z-index: 70; background: color-mix(in srgb, var(--accent) 18%, transparent); border: 3px dashed var(--accent); display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; color: var(--accent); pointer-events: none; }
+
+/* ---------- closer to the Claude desktop app (2026-12-15) ---------- */
+/* transcript: one narrower column, larger text */
+.entry, .actSum, .turnEnd, .partDivider, .replyHead, .notice, .files, #viewer .composer .composerBox { max-width: 760px; }
+.entry.assistant .body { font-size: 15px; line-height: 1.65; }
+.entry.assistant .body p { margin: 10px 0; }
+.entry.assistant .body ul, .entry.assistant .body ol { margin: 8px 0; }
+.entry.assistant .body li { margin: 6px 0; }
+.entry.assistant .body li::marker { color: var(--muted); }
+.entry.user:not(.meta) .body { font-size: 15px; border-radius: 14px; padding: 10px 16px; }
+.entry { margin-bottom: 20px; }
+.body code { font-size: 13px; padding: 2px 6px; border: 1px solid var(--border); }
+.body pre code { border: 0; }
+.actSum { font-size: 14.5px; margin-top: -4px; margin-bottom: 16px; }
+.entry.act details.compactSum .body { font-size: 13px; color: var(--muted); padding: 6px 12px; border-top: 1px solid var(--border); max-height: 360px; overflow: auto; }
+/* end of a turn: files it edited, then its question */
+.turnEnd { margin: -4px auto 22px; display: flex; flex-direction: column; gap: 14px; }
+.filesCard { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; font-size: 14px; }
+.fcHead { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.filesCard button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 16px; }
+.filesCard button:hover { background: var(--panel2); }
+.fcFile.extra { display: none; }
+.filesCard.showAll .fcFile.extra { display: block; }
+.fcRow { padding-top: 7px !important; padding-bottom: 7px !important; }
+.fcRow:first-child { margin-top: 4px; }
+.fcIcon { color: var(--muted); font-family: var(--mono); font-size: 12px; width: 18px; }
+.fcName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fcRow.open .fcName { font-weight: 600; }
+.filesCard .add { color: #3fb950; font-variant-numeric: tabular-nums; }
+.filesCard .del { color: #f85149; font-variant-numeric: tabular-nums; margin-left: 6px; }
+.fcMore { color: var(--muted); padding-left: 44px !important; }
+.fcAll { justify-content: flex-start; padding-top: 10px !important; padding-bottom: 12px !important; }
+.fcAll .add { margin-left: 4px; }
+.fcDiff { padding: 4px 16px 10px 44px; }
+pre.diff { margin: 4px 0; padding: 8px 10px; background: var(--code); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.45 var(--mono); max-height: 420px; overflow: auto; white-space: pre; }
+pre.diff .al { color: #3fb950; } pre.diff .dl { color: #f85149; }
+.askLine summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 15px; }
+.askLine summary::-webkit-details-marker { display: none; }
+.askLine summary svg { width: 15px; height: 15px; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
+.askLine[open] summary svg { transform: none; }
+.askLine .decRecap { margin-top: 8px; }
+.askActs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.askActs span { font-size: 12.5px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
+#livePlan .planCard { margin: 0; }
+/* sidebar: plain rows like the app, no timestamps */
+.item.drow { padding: 7px 10px; gap: 4px; min-height: 34px; }
+.item.drow .t { flex: 0 1 auto; font-size: 14px; }
+.item.drow .fill { flex: 1; }
+.item.drow .kids { width: 20px; padding: 0; }
+.item.drow .kids svg { width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .15s; }
+.item.drow .kids.open { background: transparent; }
+.item.drow .kids.open svg { transform: none; }
+.item.drow .prs { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: #a371f7; flex-shrink: 0; margin-left: 2px; }
+.item.drow .prs svg { width: 13px; height: 13px; }
+.item.drow .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--accent); border-top-color: transparent; animation: spin .9s linear infinite; flex-shrink: 0; }
+.item.drow .key { display: none; font-size: 11px; color: var(--muted); min-width: 16px; text-align: right; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+body.show-keys .item.drow .key { display: inline; }
+button.group.folder { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 4px; width: 100%; cursor: pointer;
+  padding: 16px 18px 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+button.group.folder svg { width: 13px; height: 13px; transition: transform .15s; }
+button.group.folder.closed svg { transform: rotate(-90deg); }
+button.group.folder:hover { color: var(--text); }
+@media (max-width: 759px) {
+  .item.drow .t { font-size: 15.5px; }
+  .item.drow { min-height: 44px; }
+}

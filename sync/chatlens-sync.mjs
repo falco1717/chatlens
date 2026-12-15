@@ -124,6 +124,7 @@ function deskMeta(j) {
     parent: j.spawnedFrom?.sessionId || j.forkedFromSessionId || null,
     prior: j.priorCliSessionIds || [],
     edges: (j.rewindEdges || []).map((e) => ({ from: e.parent, to: e.child, at: e.forkPoint || null })),
+    prs: (Array.isArray(j.prs) ? j.prs : []).map((p) => ({ n: p.prNumber, repo: p.repo, url: p.url, state: p.state })),
   };
 }
 async function desktopIndex() {

@@ -95,18 +95,33 @@ function desktopListHTML(items, activeId) {
     groups.get(g).push(c);
   }
   state.openKids ||= new Set();
+  let n = 0;
+  // Like the app's sidebar: title, a › to show forks, the pull-request count, and a spinner while it works.
   const row = (c, child) => {
     const ks = (kids.get(c.session_id) || []).sort((a, b) => lastAt(b).localeCompare(lastAt(a)));
     const open = state.openKids.has(c.session_id) || ks.some((k) => k.session_id === activeId);
-    return `<div class="item drow ${child ? 'child' : ''} ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.title)}">
-        ${c.live ? liveDot(c.live) : ''}<span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show forks"><svg><use href="#i-fork"/></svg>${ks.length}</button>` : ''}<span class="when">${c.live?.status === 'busy' ? '' : esc(fmtShort(lastAt(c)))}</span>
+    const prs = c.prs?.length ? `<span class="prs" title="${esc(c.prs.map((p) => `${p.repo}#${p.n} ${(p.state || '').toLowerCase()}`).join('\n'))}"><svg><use href="#i-pr"/></svg>${c.prs.length}</span>` : '';
+    const key = child ? '' : (++n <= 9 ? `<span class="key">${n}</span>` : '');
+    return `<div class="item drow ${child ? 'child' : ''} ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" ${key ? `data-key="${n}"` : ''} title="${esc(c.title)}\n${esc(fmtDate(lastAt(c)))}">
+        <span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show ${ks.length} fork${ks.length > 1 ? 's' : ''}"><svg><use href="#i-down"/></svg></button>` : ''}${prs}<span class="fill"></span>${c.live?.status === 'busy' ? '<i class="spin" title="Working now"></i>' : ''}${key}
       </div>` + (open ? ks.map((k) => row(k, true)).join('') : '');
   };
+  state.closedFolders ||= new Set(JSON.parse(localStorage.getItem('closedFolders') || '[]'));
   let html = '';
-  for (const [g, cs] of groups) html += `<div class="group folder">${esc(g)}</div>` + cs.map((c) => row(c, false)).join('');
+  for (const [g, cs] of groups) {
+    const closed = state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
+    html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}">${esc(g)}<svg><use href="#i-down"/></svg></button>` + (closed ? '' : cs.map((c) => row(c, false)).join(''));
+  }
   return html;
 }
 $('#chatList').addEventListener('click', (e) => {
+  const fb = e.target.closest('button.folder');
+  if (fb) {
+    const g = fb.dataset.folder;
+    if (state.closedFolders.has(g)) state.closedFolders.delete(g); else state.closedFolders.add(g);
+    localStorage.setItem('closedFolders', JSON.stringify([...state.closedFolders]));
+    return renderList();
+  }
   const b = e.target.closest('button.kids');
   if (!b) return;
   e.stopPropagation();
@@ -175,6 +190,16 @@ $('#chatList').addEventListener('click', (e) => {
   location.hash = `#/chat/${item.dataset.id}${sub ? '/sub/' + sub : ''}${i !== '' && i != null ? '@' + i : ''}`;
 });
 $('#q').addEventListener('input', () => { if (!state.searchResults) renderList(); });
+const showKeys = (on) => document.body.classList.toggle('show-keys', on);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Alt') { showKeys(true); return; }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+    const item = document.querySelector(`#chatList .item[data-key="${e.code.slice(5)}"]`);
+    if (item) { e.preventDefault(); item.click(); }
+  }
+});
+document.addEventListener('keyup', (e) => { if (e.key === 'Alt') showKeys(false); });
+window.addEventListener('blur', () => showKeys(false));
 $('#q').addEventListener('keydown', async (e) => {
   if (e.key === 'Enter') {
     const q = $('#q').value.trim();
@@ -232,12 +257,13 @@ function scrollToBottom() {
 const PLAN_TOOL = 'mcp__ccd_turn__update_plan';
 const isPlanTool = (t) => t.name === PLAN_TOOL || t.name === 'TodoWrite';
 const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t));
-function buildEntry(e, prefix = 'e') {
+function buildEntry(e, prefix = 'e', sid = '') {
   const frag = document.createDocumentFragment();
   const div = document.createElement('div');
   div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}${e.from ? ' relayed' : ''}`;
   div.id = prefix + e.i;
   if (e.ts) div.title = fmtDate(e.ts);
+  if (e.role === 'summary') { div.classList.add('act'); div.dataset.kind = 'compact'; }
   if (e.role === 'tool') {
     div.classList.add('act');
     if (e._plumb || plumbing(e)) div.classList.add('hidden');
@@ -250,7 +276,9 @@ function buildEntry(e, prefix = 'e') {
       const act = document.createElement('div');
       act.className = 'entry act calls';
       act.id = prefix + e.i + 't';
-      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input)]));
+      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input), t.push ? 1 : 0]));
+      const stats = tools.filter((t) => t.stat).map((t) => ({ ...t.stat, name: t.name, i: e.i, k: e.tools.indexOf(t) }));
+      if (stats.length) { act.dataset.stats = JSON.stringify(stats); act.dataset.sid = sid; }
       act.innerHTML = tools.map((t) => `<details class="tool"><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('');
       frag.append(div, act);
       return frag;
@@ -281,26 +309,32 @@ function plumbing(e) {
 const toolName = (n) => (n.startsWith('mcp__') ? n.split('__').slice(2).join(' ').replace(/_/g, ' ') : n);
 const baseName = (s) => String(s || '').split(/[\\/]/).filter(Boolean).pop() || s;
 // "Read app.js, ran 3 commands, edited 2 files"
-function activityLabel(calls, results, errors) {
+function activityLabel(calls, results, errors, compacts = 0) {
   const n = {}, first = {};
-  const kind = (name) => {
+  const kind = (name, label) => {
     if (/^(Read|NotebookRead)$/.test(name)) return 'read';
-    if (/^(Bash|PowerShell|BashOutput|KillShell)$/.test(name)) return 'cmd';
+    if (/^(Bash|PowerShell)$/.test(name) && /\bgit\b[^\n|;&]*\bpush\b/.test(label)) return 'push';
+    if (/^(BashOutput|TaskOutput)$/.test(name)) return 'bg';
+    if (/^(Bash|PowerShell|KillShell)$/.test(name)) return 'cmd';
     if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(name)) return 'edit';
     if (/^(Grep|Glob|LS)$/.test(name)) return 'search';
-    if (/^(WebFetch|WebSearch)$/.test(name) || /__(navigate|get_page_text|read_page|computer|find|browser_batch|javascript_tool|form_input|tabs_\w+)$/.test(name)) return 'web';
+    if (/^(WebFetch|WebSearch)$/.test(name) || /__(navigate|get_page_text|read_page|computer|find|browser_batch|javascript_tool|form_input|tabs_\w+|resize_window|preview_\w+|read_console_messages|read_network_requests|file_upload)$/.test(name)) return 'web';
     if (/^(Agent|Task)$/.test(name)) return 'agent';
+    if (/^(ToolSearch|TaskStop)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
     return 'other';
   };
-  for (const [name, label] of calls) { const k = kind(name); n[k] = (n[k] || 0) + 1; first[k] ??= [name, label]; }
+  for (const [name, label = '', push] of calls) { const k = push ? 'push' : kind(name, label); n[k] = (n[k] || 0) + 1; first[k] ??= [name, label]; }
   const parts = [];
   const one = (k, single, many) => { if (n[k]) parts.push(n[k] === 1 ? single(first[k]) : many(n[k])); };
+  one('push', () => 'pushed', () => 'pushed');
+  if (compacts) parts.push('compacted the session');
   one('read', ([, l]) => `read ${baseName(l)}`, (c) => `read ${c} files`);
   one('cmd', () => 'ran a command', (c) => `ran ${c} commands`);
   one('edit', ([, l]) => `edited ${baseName(l)}`, (c) => `edited ${c} files`);
   one('search', () => 'searched', (c) => `searched ${c} times`);
   one('web', () => 'used the browser', (c) => `${c} browser steps`);
   one('agent', () => 'ran an agent', (c) => `ran ${c} agents`);
+  one('bg', () => 'checked a background command', (c) => `checked background commands ${c} times`);
   one('other', ([name]) => `used ${toolName(name)}`, (c) => `${c} other tools`);
   if (!parts.length) parts.push(results ? `${results} tool result${results > 1 ? 's' : ''}` : 'worked');
   if (errors) parts.push(`${errors} failed`);
@@ -311,6 +345,8 @@ function activityLabel(calls, results, errors) {
 function regroup() {
   const t = $('#transcript');
   t.querySelectorAll(':scope > .actSum').forEach((x) => x.remove());
+  // Footers are kept when unchanged, so an open diff stays open across refreshes.
+  const oldEnds = new Map([...t.querySelectorAll(':scope > .turnEnd')].map((x) => { x.remove(); return [x.dataset.sig, x]; }));
   const expandAll = $('#showTools').checked;
   let run = [];
   const flush = () => {
@@ -318,13 +354,14 @@ function regroup() {
     if (shown.length) {
       const calls = shown.flatMap((el) => (el.dataset.tools ? JSON.parse(el.dataset.tools) : []));
       const results = shown.filter((el) => el.classList.contains('tool'));
+      const compacts = shown.filter((el) => el.dataset.kind === 'compact').length;
       const errors = results.filter((el) => el.querySelector('details.err')).length;
       const key = shown[0].id;
       const open = expandAll || state.openActs?.has(key);
       const b = document.createElement('button');
       b.className = 'actSum' + (open ? ' open' : '');
       b.dataset.key = key;
-      b.innerHTML = `<span>${esc(activityLabel(calls, results.length, errors))}</span><svg><use href="#i-down"/></svg>`;
+      b.innerHTML = `<span>${esc(activityLabel(calls, results.length, errors, compacts))}</span><svg><use href="#i-down"/></svg>`;
       t.insertBefore(b, shown[0]);
       for (const el of shown) el.classList.toggle('folded', !open);
     }
@@ -336,7 +373,99 @@ function regroup() {
     else flush();
   }
   flush();
+  // Like the app, each turn ends with the files it edited and the question it asked.
+  let edits = [], asks = [];
+  const endTurn = (before) => {
+    if (edits.length || asks.length) {
+      const sig = JSON.stringify([edits, asks.map((a) => a.dataset.ask + a.dataset.recap)]);
+      const el = oldEnds.get(sig) || turnEndEl(edits, asks);
+      el.dataset.sig = sig;
+      if (before) t.insertBefore(el, before); else t.appendChild(el);
+    }
+    edits = []; asks = [];
+  };
+  for (const el of [...t.children]) {
+    if (el.matches('.entry.user:not(.meta):not(.hidden), .partDivider, #decDock, #livePlan, #pendingTurn, .loadMore:not(.loadEarlier)')) { endTurn(el); continue; }
+    if (el.dataset.stats) edits.push(...JSON.parse(el.dataset.stats).filter((x) => !/[\\/]\.claude[\\/]/.test(x.file)).map((x) => ({ ...x, sid: el.dataset.sid || '' })));
+    el.querySelectorAll('.askData[data-ask]').forEach((a) => asks.push(a));
+  }
+  endTurn(null);
 }
+function turnEndEl(edits, asks) {
+  const el = document.createElement('div');
+  el.className = 'turnEnd';
+  const files = new Map();
+  for (const x of edits) {
+    const f = files.get(x.file) || { file: x.file, add: 0, del: 0, refs: [] };
+    f.add += x.add || 0; f.del += x.del || 0; f.refs.push({ sid: x.sid, i: x.i, k: x.k, name: x.name });
+    files.set(x.file, f);
+  }
+  const fs = [...files.values()];
+  const A = fs.reduce((a, f) => a + f.add, 0), D = fs.reduce((a, f) => a + f.del, 0);
+  const num = (a, d) => `<span class="add">+${a}</span><span class="del">−${d}</span>`;
+  let html = '';
+  if (fs.length) {
+    html += `<div class="filesCard"><div class="fcHead">Edited ${fs.length} file${fs.length > 1 ? 's' : ''}</div>` +
+      fs.map((f, n) => `<div class="fcFile ${n >= 3 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('') +
+      (fs.length > 3 ? `<button class="fcMore">Show ${fs.length - 3} more</button>` : '') +
+      `<button class="fcAll">View changes ${num(A, D)}</button></div>`;
+  }
+  for (const a of asks) {
+    let acts = []; try { acts = JSON.parse(a.dataset.acts || '[]'); } catch { /* none */ }
+    html += `<details class="askLine"><summary><span>${esc(a.dataset.ask)}</span><svg><use href="#i-down"/></svg></summary>${a.dataset.recap ? `<div class="decRecap">${esc(a.dataset.recap)}</div>` : ''}${acts.length ? `<div class="askActs">${acts.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}</details>`;
+  }
+  el.innerHTML = html;
+  return el;
+}
+// The edits behind a file row, drawn as a simple before/after diff.
+const diffCache = new Map();
+async function toolInput(ref) {
+  const sid = ref.sid || state.chat.session_id;
+  const sub = !ref.sid && state.chat.subagent;
+  const key = sid + '|' + (sub || '') + '|' + ref.i;
+  if (!diffCache.has(key)) diffCache.set(key, api(`/api/chat/${sid}/entry/${ref.i}${sub ? '?sub=' + encodeURIComponent(sub) : ''}`).catch((e) => { diffCache.delete(key); throw e; }));
+  const r = await diffCache.get(key);
+  return r.tools?.[ref.k]?.input || '';
+}
+function diffHTML(name, raw) {
+  let inp;
+  try { inp = JSON.parse(raw); } catch { return `<pre class="diff">${esc(raw)}</pre><div class="muted small">Too long to show as a diff.</div>`; }
+  const lines = (x) => (typeof x === 'string' && x.length ? x.replace(/\n$/, '').split('\n') : []);
+  const blocks = name === 'MultiEdit' ? (inp.edits || []).map((x) => [x.old_string, x.new_string])
+    : name === 'Edit' ? [[inp.old_string, inp.new_string]]
+    : [['', inp.content ?? inp.new_source ?? '']];
+  return blocks.map(([o, n]) => {
+    const minus = lines(o).map((l) => `<span class="dl">-${esc(l)}</span>`), plus = lines(n).map((l) => `<span class="al">+${esc(l)}</span>`);
+    const all = minus.concat(plus);
+    return `<pre class="diff">${all.slice(0, 400).join('\n')}${all.length > 400 ? `\n… ${all.length - 400} more lines` : ''}</pre>`;
+  }).join('');
+}
+async function openFileDiff(row, show) {
+  const box = row.nextElementSibling;
+  const open = show ?? box.classList.contains('hidden');
+  box.classList.toggle('hidden', !open);
+  row.classList.toggle('open', open);
+  if (!open || box.dataset.loaded) return;
+  box.dataset.loaded = '1';
+  box.innerHTML = '<div class="muted small">Loading…</div>';
+  try {
+    const refs = JSON.parse(row.dataset.refs);
+    const parts = await Promise.all(refs.map(async (r) => diffHTML(r.name, await toolInput(r))));
+    box.innerHTML = parts.join('');
+  } catch (e) { box.dataset.loaded = ''; box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+$('#transcript').addEventListener('click', (ev) => {
+  const row = ev.target.closest('.fcRow');
+  if (row) return openFileDiff(row);
+  const card = ev.target.closest('.filesCard');
+  if (ev.target.closest('.fcMore')) { card.classList.add('showAll'); ev.target.closest('.fcMore').remove(); return; }
+  if (ev.target.closest('.fcAll')) {
+    card.classList.add('showAll'); card.querySelector('.fcMore')?.remove();
+    const rows = [...card.querySelectorAll('.fcRow')];
+    const anyClosed = rows.some((r) => !r.classList.contains('open'));
+    rows.forEach((r) => openFileDiff(r, anyClosed));
+  }
+});
 $('#transcript').addEventListener('click', (ev) => {
   const b = ev.target.closest('.actSum');
   if (!b) return;
@@ -389,7 +518,7 @@ async function loadEarlierPart() {
   for (const e of r.entries) {
     (e.tools || []).forEach((x) => { x.q = undefined; }); // old questions are long answered
     if (e.role === 'tool' && planIds.has(e.toolUseId)) e._plumb = true;
-    frag.appendChild(buildEntry(e, `p${k}_`));
+    frag.appendChild(buildEntry(e, `p${k}_`, part.session_id));
   }
   const div = document.createElement('div');
   div.className = 'partDivider';
@@ -437,6 +566,7 @@ function updateLivePill() {
   updateReplyState();
   const l = state.byId.get(state.chat.session_id)?.live;
   let pill = $('#livePill');
+  updateDock(); regroup();
   if (!l) { pill?.remove(); return; }
   if (!pill) { pill = document.createElement('span'); pill.id = 'livePill'; $('#chatTitle').prepend(pill); }
   pill.className = `livePill ${l.status === 'busy' ? '' : 'idle'}`;
@@ -492,13 +622,6 @@ function visible(e) {
   if (e.role === 'user' && e.meta && !$('#showMeta').checked) return false;
   return true;
 }
-// The latest step list Claude showed (update_plan / TodoWrite), drawn like the app's task list.
-function planHTML(e) {
-  const p = (e.tools || []).filter(isPlanTool).map((t) => { try { return JSON.parse(t.input); } catch { return null; } }).filter((x) => x && (x.items || x.todos)).at(-1);
-  if (!p) return '';
-  const items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
-  return `<div class="planCard">${items.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`;
-}
 
 function entryHTML(e, prefix = 'e') {
   // Only system notes and messages from elsewhere get a label; the rest reads like the app.
@@ -512,7 +635,7 @@ function entryHTML(e, prefix = 'e') {
   }
   if (e.role === 'assistant') {
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('');
-    return `<div class="body">${e.text ? md(e.text) : ''}</div>${planHTML(e)}${cards}${e.error ? '<div class="err">API error</div>' : ''}`;
+    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
@@ -520,7 +643,7 @@ function entryHTML(e, prefix = 'e') {
     const names = list.split('\n').map((l) => /^- (.+?) \(/.exec(l)?.[1]).filter(Boolean).map((p) => ({ name: p.split(/[\\/]/).pop() }));
     return `<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
-  if (e.role === 'summary') return `<details class="compact"><summary>Conversation compacted</summary><div class="body">${md(e.text)}</div></details>`;
+  if (e.role === 'summary') return `<details class="tool compactSum"><summary>Compacted the session</summary><div class="body">${md(e.text)}</div></details>`;
   if (e.role === 'user' && !e.meta) return `<div class="body">${esc(e.text)}</div>${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
@@ -1450,7 +1573,13 @@ function decisionHTML(e, t, where = 'inline') {
     const acts = q.actions || [];
     if (!q.recap && !q.ask && !acts.length) return '';
     const open = !userSince && canAct && !!(q.ask || acts.length);
-    if (open !== (where === 'dock')) return '';
+    if (where !== 'dock') {
+      if (open) return `<span class="askData" data-dec-entry="${e.i}" data-dec-tool="${esc(t.id)}"></span>`;
+      if (!q.ask) return '';
+      const labels = acts.map((a) => a.label || (a.action ? a.action.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'OK'));
+      return `<span class="askData" data-ask="${esc(q.ask)}" data-recap="${esc(q.recap || '')}" data-acts="${esc(JSON.stringify(labels))}"></span>`;
+    }
+    if (!open) return '';
     const btns = acts.map((a, k) => {
       const label = a.label || (a.action ? a.action.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'OK');
       return `<button type="button" class="${k === 0 ? 'primary ' : ''}decAct" ${open ? '' : 'disabled'} data-text="${esc(a.label || APP_ACTION_TEXT[a.action] || label)}">${esc(label)}</button>`;
@@ -1465,9 +1594,43 @@ function decisionHTML(e, t, where = 'inline') {
 }
 
 // The newest unanswered question / next-step box, shown after the last message.
+// The task list Claude keeps (update_plan / TodoWrite), replayed to its current state.
+function currentPlan(ents) {
+  let start = ents.length - 1;
+  while (start >= 0 && !(ents[start].role === 'user' && !ents[start].meta)) start--;
+  let items = null;
+  for (let k = start + 1; k < ents.length; k++) {
+    for (const t of ents[k].tools || []) {
+      if (t.name === 'mcp__ccd_turn__wrap_up') { items = null; continue; }
+      if (!isPlanTool(t)) continue;
+      let p; try { p = JSON.parse(t.input); } catch { continue; }
+      if (p.items || p.todos) items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
+      if (!items) continue;
+      if (p.advance) {
+        const cur = items.findIndex((x) => x.status === 'in_progress');
+        if (cur >= 0) items[cur].status = 'completed';
+        const next = items.findIndex((x) => x.status === 'pending');
+        if (next >= 0) items[next].status = 'in_progress';
+      }
+      for (const n of p.done || []) if (items[n - 1]) items[n - 1].status = 'completed';
+      if (p.start && items[p.start - 1]) items[p.start - 1].status = 'in_progress';
+    }
+  }
+  return items && items.some((x) => x.status !== 'completed') ? items : null;
+}
 function updateDock() {
   const t = $('#transcript');
   t.querySelector('#decDock')?.remove();
+  t.querySelector('#livePlan')?.remove();
+  const busy = state.chat && state.byId?.get(state.chat.session_id)?.live?.status === 'busy';
+  const plan = busy && !state.chat.subagent && state.rendered >= state.chat.entries.length && currentPlan(state.chat.entries);
+  if (plan) {
+    const lp = document.createElement('div');
+    lp.id = 'livePlan'; lp.className = 'entry assistant';
+    lp.innerHTML = `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`;
+    const pend = t.querySelector('#pendingTurn');
+    if (pend) t.insertBefore(lp, pend); else t.appendChild(lp);
+  }
   const ents = state.chat?.entries || [];
   if (!state.chat || state.rendered < ents.length) return; // only once the end is on screen
   let html = '';
