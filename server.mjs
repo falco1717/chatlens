@@ -126,6 +126,9 @@ async function readBody(req) {
   for await (const c of req) { size += c.length; if (size > 2e6) throw new Error('body too large'); chunks.push(c); }
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
 }
+// Task-list updates stay whole: the viewer replays them to draw the current plan.
+const GIT_PUSH = /\bgit\b(?:\s+-{1,2}[\w.=-]+(?:\s+[^\s-][^\s]*)?)*\s+push\b/;
+const PLAN_TOOLS = /^(mcp__ccd_turn__update_plan|TodoWrite)$/;
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n) : s);
 
 // The viewer gets every entry, but long tool payloads are clipped; the full
@@ -134,7 +137,7 @@ function viewEntry(m) {
   const e = { i: m.i, role: m.role, ts: m.ts, sidechain: m.sidechain || undefined };
   if (m.role === 'assistant') {
     e.text = m.text; e.error = m.error || undefined;
-    if (m.tools.length) e.tools = m.tools.map((t) => ({ id: t.id, name: t.name, input: clip(t.input, 400), more: t.input.length > 400 || undefined, q: t.full || undefined }));
+    if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
   } else if (m.role === 'tool') {
     e.text = clip(m.text, 400); e.more = m.text.length > 400 || undefined; e.isError = m.isError || undefined; e.toolUseId = m.toolUseId || undefined;
   } else if (m.role === 'user') {
