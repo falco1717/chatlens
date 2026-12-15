@@ -54,13 +54,13 @@
           <select id="project" aria-label="Project"><option value="">All projects</option></select>
           <div class="checks">
             <label class="pill"><input type="checkbox" id="regex"> regex</label>
-            <label class="pill"><input type="checkbox" id="showArchived" checked> archived</label>
-            <label class="pill"><input type="checkbox" id="showForks"> forks</label>
+            <label class="pill"><input type="checkbox" id="showArchived"> archived</label>
+            <label class="pill" title="Every transcript on the PC, including ones the desktop app folds into a chat or never showed"><input type="checkbox" id="showForks"> all transcripts</label>
           </div>
         </div>
       </div>
       <div id="searchBanner" class="banner hidden"></div>
-      <div id="chatList" class="list"></div>
+      <div id="chatList" class="list"><div class="group">Loading chats…</div></div>
     </aside>
 
     <!-- Transcript viewer -->
@@ -92,7 +92,7 @@
             <span id="findCount" class="muted"></span>
           </label>
           <select id="subagent" aria-label="Subagent"></select>
-          <label class="pill"><input type="checkbox" id="showTools" checked> tool calls</label>
+          <label class="pill"><input type="checkbox" id="showTools"> expand tools</label>
           <label class="pill"><input type="checkbox" id="showMeta"> system</label>
         </div>
       </header>

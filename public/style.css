@@ -106,7 +106,51 @@ mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 1px
 .entry.user:not(.meta) .body { background: var(--user); border-radius: 18px 18px 4px 18px; padding: 9px 14px; white-space: pre-wrap; word-wrap: break-word; margin-left: auto; width: fit-content; max-width: 88%; }
 .entry.meta .body { border: 1px dashed var(--border); border-radius: 10px; padding: 6px 10px; white-space: pre-wrap; font-size: 12px; color: var(--muted); max-height: 160px; overflow: auto; }
 .entry.assistant .body { padding: 0 2px; overflow-wrap: anywhere; }
-.entry.tool { margin-top: -10px; }
+/* Desktop-app look: bubbles for you, plain text for Claude, tool use folded away */
+.entry { margin-bottom: 18px; }
+.entry .who { justify-content: flex-start; font-size: 11px; }
+.entry.user:not(.meta) .who { justify-content: flex-end; margin: 3px 4px 0; color: var(--accent); }
+.entry.assistant .body { font-size: 14.5px; line-height: 1.6; }
+.entry.assistant .body:empty { display: none; }
+.entry.act { margin-bottom: 4px; font-size: 12px; }
+.entry.act.folded { display: none; }
+.entry.act details.tool { margin: 0; }
+.entry.act.calls details.tool summary b { font-weight: 600; font-family: system-ui, sans-serif; margin-right: 4px; }
+.entry.act details.tool.result { margin-left: 18px; background: transparent; }
+.actSum { display: flex; align-items: center; gap: 4px; max-width: 860px; width: 100%; margin: -6px auto 14px; padding: 2px 0; min-height: 0;
+  background: none; border: 0; border-radius: 0; color: var(--muted); font-size: 13.5px; text-align: left; justify-content: flex-start; }
+.actSum:hover { color: var(--text); border: 0; }
+.actSum:active { transform: none; }
+.actSum span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actSum svg { width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .15s; }
+.actSum.open { margin-bottom: 6px; }
+.actSum.open svg { transform: none; }
+.entry.act + .actSum, .entry.act:not(.folded) + .entry:not(.act) { margin-top: 10px; }
+.planCard { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin: 8px 0; background: var(--panel); display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.planCard .step { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); }
+.planCard .step i { width: 14px; height: 14px; border-radius: 50%; border: 1.5px dashed var(--muted); flex-shrink: 0; margin-top: 3px; }
+.planCard .step.in_progress { color: var(--text); font-weight: 500; }
+.planCard .step.in_progress i { border: 2px solid var(--accent); border-top-color: transparent; animation: spin 1.2s linear infinite; }
+.planCard .step.completed i { border: 0; background: var(--muted); box-shadow: inset 0 0 0 3px var(--panel); }
+.planCard .step.completed span { text-decoration: line-through; }
+.partDivider, details.compact summary { max-width: 860px; margin: 18px auto; text-align: center; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.partDivider::before, .partDivider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+details.compact { max-width: 860px; margin: 0 auto 14px; }
+details.compact summary { cursor: pointer; list-style: none; justify-content: center; }
+details.compact summary::-webkit-details-marker { display: none; }
+details.compact .body { font-size: 13px; color: var(--muted); border-left: 2px solid var(--border); padding-left: 12px; }
+/* sidebar rows like the desktop app */
+.group.folder { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 600; padding-top: 16px; }
+.item.drow { display: flex; align-items: center; gap: 6px; padding: 7px 10px; }
+.item.drow .t { flex: 1; min-width: 0; font-weight: 450; }
+.item.drow .when { font-size: 11px; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.item.drow .ldot { margin-right: 0; }
+.item.drow.child { padding-left: 30px; }
+.item.drow.child .t { color: var(--muted); }
+.item.drow.child.active .t { color: var(--accent); }
+.kids { min-height: 0; height: 20px; padding: 0 6px; gap: 3px; font-size: 11px; border-radius: 6px; background: transparent; border: 0; color: var(--muted); }
+.kids svg { width: 12px; height: 12px; }
+.kids.open, .kids:hover { color: var(--accent); background: var(--accent-soft); }
 .entry.sidechain { opacity: .8; }
 .entry.flash { animation: flash 2.2s ease-out; border-radius: 10px; }
 @keyframes flash { from { box-shadow: 0 0 0 6px var(--hl); background: var(--hl); } to { box-shadow: 0 0 0 6px transparent; background: transparent; } }

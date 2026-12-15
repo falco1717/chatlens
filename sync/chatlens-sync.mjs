@@ -112,8 +112,20 @@ async function scan() {
   return out;
 }
 
-// Desktop-app metadata, reduced to what ChatLens shows (the raw files carry
-// large MCP configs and change on every focus).
+// Desktop-app metadata ChatLens uses to mirror the app's sidebar: folder,
+// parent chat, and the earlier transcripts a chat continued from. Kept small:
+// the raw files carry large MCP configs and change on every focus.
+function deskMeta(j) {
+  return {
+    desktopId: j.sessionId, title: j.title, archived: !!j.isArchived,
+    createdAt: j.createdAt, lastActivityAt: j.lastActivityAt, lastUserAt: j.latestUserFrameAt || null,
+    model: j.model, effort: j.effort,
+    folder: j.folderPlace?.cwd || j.originCwd || j.cwd || null,
+    parent: j.spawnedFrom?.sessionId || j.forkedFromSessionId || null,
+    prior: j.priorCliSessionIds || [],
+    edges: (j.rewindEdges || []).map((e) => ({ from: e.parent, to: e.child, at: e.forkPoint || null })),
+  };
+}
 async function desktopIndex() {
   const map = {};
   const walk = async (dir, depth) => {
@@ -125,7 +137,7 @@ async function desktopIndex() {
       else if (e.isFile() && /^local_.*\.json$/.test(e.name)) {
         try {
           const j = JSON.parse(await fsp.readFile(p, 'utf8'));
-          if (j.cliSessionId) map[j.cliSessionId] = { desktopId: j.sessionId, title: j.title, archived: !!j.isArchived, createdAt: j.createdAt, lastActivityAt: j.lastActivityAt, model: j.model, effort: j.effort };
+          if (j.cliSessionId) map[j.cliSessionId] = deskMeta(j);
         } catch { /* mid-write */ }
       }
     }
