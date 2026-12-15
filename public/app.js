@@ -561,6 +561,10 @@ function renderHeader() {
   updateLivePill();
   applyChatSettings();
   loadDetails();
+  if (state.suggest?.sid !== c.session_id) state.suggest = null;
+  setReplyPlaceholder();
+  suggestSoon();
+  focusAssistantOnChat();
   scheduleTail(true);
   $('#chatHeader').classList.remove('tools-open'); $('#btnTools').setAttribute('aria-expanded', 'false');
 }
@@ -571,6 +575,7 @@ function updateLivePill() {
   const l = state.byId.get(state.chat.session_id)?.live;
   let pill = $('#livePill');
   updateDock(); regroup(); renderDetails();
+  if (l?.status !== 'busy') suggestSoon();
   if (!l) { pill?.remove(); return; }
   if (!pill) { pill = document.createElement('span'); pill.id = 'livePill'; $('#chatTitle').prepend(pill); }
   pill.className = `livePill ${l.status === 'busy' ? '' : 'idle'}`;
@@ -612,6 +617,7 @@ async function tail() {
       refreshDecisionCards();
       if (chat._new && r.total) delete chat._new;
       detailsSoon();
+      suggestSoon();
     }
     settlePending();
   } catch (e) {
@@ -822,12 +828,12 @@ function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(el.
 //   ask      - ChatLens's Claude answers questions about this chat
 //   continue - the chat itself carries on, on the PC, in its own session
 // Typing into a chat continues it unless you pick "Ask about it".
-state.replyMode = ls.get('replyMode2', 'continue');
+state.replyMode = 'continue';
 function setReplyMode(mode) {
-  state.replyMode = mode; ls.set('replyMode2', mode);
+  state.replyMode = mode;
   $('#replyBar').classList.toggle('mode-ask', mode === 'ask');
   document.querySelectorAll('.replyModes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
-  $('#reply').placeholder = mode === 'continue' ? 'Reply to continue this chat…' : 'Ask about this chat (separate conversation)…';
+  setReplyPlaceholder();
   $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
   updateReplyState();
 }
@@ -846,24 +852,42 @@ function updateReplyState() {
   const shown = $('#replyBar').dataset.notice || '';
   let want = '';
   if (blocked) want = 'busy';
-  else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = 'idle';
+  else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = $('#asMe').checked ? 'idle-me' : 'idle';
   else if (state.replyMode === 'continue' && c?.fork_of) want = 'copy';
   if (want !== shown) {
-    if (want === 'busy') {
-      replyNotice(`<b>Claude is working in this chat on ${esc(PC())}.</b> You can reply as soon as it finishes; this box unlocks by itself. <button type="button" class="linkish" data-ask>Ask about it instead</button>`);
-      $('#replyNotice [data-ask]').onclick = () => setReplyMode('ask');
+    if (want && want !== 'busy' && dismissed().has('notice-' + want)) $('#replyNotice').classList.add('hidden');
+    else if (want === 'busy') {
+      replyNotice(`<b>Claude is working in this chat on ${esc(PC())}.</b> You can reply as soon as it finishes; this box unlocks by itself. <button type="button" class="linkish" data-ask>Ask about it instead</button>`, true);
+      $('#replyNotice [data-ask]').onclick = askAboutChat;
+    } else if (want === 'idle-me') {
+      replyNotice(live.status === 'busy'
+        ? `<b>Claude is busy in this chat in the desktop app.</b> "Send as me" can only go in once it finishes. Turn it off to relay your message into that window now; it waits its turn there, but a relayed message can't approve anything.`
+        : `<b>Open in the desktop app.</b> Sent as you, so it counts as your own message. Claude answers here, and the desktop window shows it after it reloads.`, live.status === 'busy' ? true : 'notice-idle-me');
     } else if (want === 'idle') {
-      replyNotice(`<b>Open in the desktop app.</b> Your reply goes straight into that window, and Claude answers there; you'll see it here as it writes.${live.status === 'busy' ? ' Claude is busy in it right now, so your message will wait its turn.' : ''}`);
+      replyNotice(`<b>Open in the desktop app.</b> Relayed: your reply goes straight into that window, and Claude answers there; you'll see it here as it writes. It can't approve anything.${live.status === 'busy' ? ' Claude is busy in it right now, so your message will wait its turn.' : ''}`, 'notice-idle');
     } else if (want === 'copy') {
-      replyNotice(`This is a <b>copy</b> of <a href="#/chat/${c.fork_of}">another chat</a>. Replies continue the copy, not the original.`);
+      replyNotice(`This is a <b>copy</b> of <a href="#/chat/${c.fork_of}">another chat</a>. Replies continue the copy, not the original.`, 'notice-copy');
     } else $('#replyNotice').classList.add('hidden');
     $('#replyBar').dataset.notice = want;
   }
   $('#asMeWrap').classList.toggle('hidden', !(state.replyMode === 'continue' && live?.desktop));
 }
-document.querySelectorAll('.replyModes button').forEach((b) => (b.onclick = () => { setReplyMode(b.dataset.mode); if (!coarse) $('#reply').focus(); }));
 setReplyMode(state.replyMode);
-function replyNotice(html) { const n = $('#replyNotice'); n.innerHTML = html; n.classList.remove('hidden'); }
+// key: a closed notice of that kind stays closed (remembered); true: closable for now only.
+function replyNotice(html, key) {
+  const n = $('#replyNotice');
+  n.innerHTML = html + (key ? `<button type="button" class="noticeX" data-dismiss="${key === true ? '' : esc(key)}" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>` : '');
+  n.classList.toggle('closable', !!key);
+  n.classList.remove('hidden');
+}
+const dismissed = () => new Set(ls.get('dismissedNotices', []));
+document.addEventListener('click', (e) => {
+  const x = e.target.closest('.noticeX');
+  if (!x) return;
+  const k = x.dataset.dismiss;
+  if (k) ls.set('dismissedNotices', [...dismissed().add(k)].slice(-50));
+  x.closest('.notice').classList.add('hidden');
+});
 
 $('#reply').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarse) { e.preventDefault(); $('#replyBar').requestSubmit(); }
@@ -880,7 +904,16 @@ $('#replyBar').addEventListener('submit', async (e) => {
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
   if (!text && !readyFiles('reply').length) return;
   const id = state.chat.session_id;
-  if (state.replyMode === 'continue') return continueInline(id, text);
+  if (state.replyMode === 'continue') {
+    // "Send as me" takes the chat over, which can't happen while Claude is busy in it.
+    const live = state.byId.get(id)?.live;
+    if (live?.desktop && live.status === 'busy' && !$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked) {
+      replyNotice('<b>Claude is busy in this chat in the desktop app.</b> "Send as me" can only go in once it finishes, so your message is still in the box. <button type="button" class="linkish" data-relay-now>Relay it now instead</button> (it waits its turn there, but can\'t approve anything).');
+      $('#replyNotice [data-relay-now]').onclick = () => continueInline(id, $('#reply').value.trim(), { relay: true });
+      return;
+    }
+    return continueInline(id, text);
+  }
   // "Ask about it": a separate assistant conversation in the side panel.
   if (state.streaming) { openClaude(); return; }
   if (!state.conv || state.conv.mode !== 'lens' || (state.conv.focusId || null) !== id) newConversation();
@@ -902,17 +935,17 @@ async function continueInline(sessionId, text, opts = {}) {
   try {
     const r = await fetch('/api/continue', { method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId }) });
     const j = await r.json();
-    if (r.status === 409) { replyNotice(`${esc(j.message)} <button type="button" class="linkish" data-ask>Ask about it instead</button>`); $('#replyNotice [data-ask]').onclick = () => setReplyMode('ask'); return; }
+    if (r.status === 409) { replyNotice(`${esc(j.message)} <button type="button" class="linkish" data-ask>Ask about it instead</button>`); $('#replyNotice [data-ask]').onclick = askAboutChat; return; }
     if (!r.ok) throw new Error(j.error || r.statusText);
     conv = j;
   } catch (err) { replyNotice(esc(err.message)); return; }
   return sendInline(conv, sessionId, text, opts);
 }
 async function sendInline(conv, sessionId, text, opts = {}) {
+  state.suggest = null;
   $('#reply').value = ''; autoGrow($('#reply')); if (coarse) $('#reply').blur();
-  const asMe = opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked);
+  const asMe = !opts.relay && (opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked));
   const files = opts.noFiles ? [] : takeFiles('reply');
-  $('#asMe').checked = false; // one message at a time
   const chat = state.chat;
   renderMore(chat.entries.length); // show everything up to now
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
@@ -923,7 +956,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   try {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: $('#replyEffort').value === 'ultracode' && text ? text + '\n\nultracode' : text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -949,7 +982,8 @@ function setReplyBusy(busy) {
   send.innerHTML = `<svg><use href="#i-${busy ? 'stop' : 'send'}"/></svg>`;
   send.setAttribute('aria-label', busy ? 'Stop' : 'Send');
   $('#reply').disabled = busy;
-  $('#reply').placeholder = busy ? `Claude is replying on ${PC()}…` : (state.replyMode === 'continue' ? 'Reply to continue this chat…' : 'Ask about this chat (separate conversation)…');
+  state.replyBusy = busy;
+  setReplyPlaceholder();
 }
 
 let pendingRaf = 0;
@@ -1022,11 +1056,14 @@ $('#transcript').addEventListener('scroll', () => {
   $('#jumpEnd').classList.toggle('hidden', !far);
 }, { passive: true });
 
-// "Continue chat": switch the reply box to continuing this chat on the PC.
-$('#btnFork').onclick = () => {
-  setReplyMode('continue');
-  if (!$('#reply').disabled) $('#reply').focus();
-};
+// Asking ChatLens's assistant about the open chat: the Ask Claude tab, focused on it.
+function askAboutChat() {
+  if (!state.chat) return openClaude('assistant');
+  if (!state.conv || state.conv.mode !== 'lens' || (state.conv.focusId || null) !== state.chat.session_id) newConversation();
+  setFocus(state.chat.session_id);
+  openClaude('assistant');
+  if (!coarse) $('#prompt').focus();
+}
 
 // ---------------- Claude panel ----------------
 function setFocus(id) {
@@ -1922,6 +1959,7 @@ function setSideTab(t) {
   $('#claude').classList.toggle('side-assistant', t === 'assistant');
   document.querySelectorAll('.sideTabs [data-side]').forEach((b) => { b.classList.toggle('on', b.dataset.side === t); b.setAttribute('aria-selected', b.dataset.side === t); });
   if (t === 'details') loadDetails();
+  else focusAssistantOnChat();
 }
 document.querySelectorAll('.sideTabs [data-side]').forEach((b) => (b.onclick = () => { setSideTab(b.dataset.side); if (b.dataset.side === 'assistant') $('#claudeDot').classList.add('hidden'); }));
 $('#btnCloseSide').onclick = () => closeClaude();
@@ -1966,7 +2004,7 @@ function renderDetails() {
   if (bg.length) html += sec('background', 'Background tasks', running ? `${running} running` : bg.length, bg.map((b) => `<a class="bgRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="bgLabel">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(b.status === 'running' ? 'running' : b.status)}</span></a>`).join(''));
   html += sec('env', 'Environment', esc(e.pc || ''), [
     kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
-    kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && e.effort[0].toUpperCase() + e.effort.slice(1)),
+    kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
     kv('Permissions', e.perm && (PERM_LABEL[e.perm] || { dontAsk: 'Read only', auto: 'Auto' }[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
     kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
   ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
@@ -2086,7 +2124,7 @@ function showRefresh(st) {
   const msg = st.state === 'waiting' ? `<b>Refreshing the desktop app…</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-cancel-refresh>Cancel</button>`
     : st.state === 'done' ? `<b>Desktop app refreshed.</b> ${esc(st.detail || '')}`
     : st.state === 'failed' ? `<b>Desktop app not refreshed.</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-refresh-desktop>Try again</button>` : '';
-  if (state.chat?.desktop_id && msg) { box.innerHTML = msg; box.classList.remove('hidden'); }
+  if (state.chat?.desktop_id && msg) { box.innerHTML = msg + (st.state === 'waiting' ? '' : '<button type="button" class="noticeX" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>'); box.classList.toggle('closable', st.state !== 'waiting'); box.classList.remove('hidden'); }
   $('#refreshDesktopStatus').textContent = st.state === 'none' ? '' : `${st.state === 'waiting' ? 'Working: ' : st.state === 'done' ? 'Done: ' : 'Failed: '}${st.detail || ''}`;
   if (st.state === 'done') setTimeout(() => { if ($('#deskRefresh').innerHTML.includes('Desktop app refreshed')) $('#deskRefresh').classList.add('hidden'); }, 15000);
 }
@@ -2106,7 +2144,8 @@ function afterAsMe() {
   const pc = pcOf(state.chat.session_id);
   if (ls.get('autoRefreshDesktop', false)) { showRefresh({ state: 'waiting', detail: 'Waiting for the PC…' }); setTimeout(() => pollRefresh(pc), 1500); return; }
   const box = $('#deskRefresh');
-  box.innerHTML = `This chat's window in the desktop app shows your message after it reloads: when you next send a message there, or after a restart. Don't answer an old question card there; it was answered here. <button type="button" class="linkish" data-refresh-desktop>Refresh desktop app</button>`;
+  box.innerHTML = `This chat's window in the desktop app shows your message after it reloads: when you next send a message there, or after a restart. Don't answer an old question card there; it was answered here. <button type="button" class="linkish" data-refresh-desktop>Refresh desktop app</button><button type="button" class="noticeX" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>`;
+  box.classList.add('closable');
   box.classList.remove('hidden');
 }
 document.addEventListener('click', (e) => {
@@ -2121,3 +2160,62 @@ document.addEventListener('click', (e) => {
 $('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (state.pcs?.[0]?.id || 'default'));
 $('#autoRefreshDesktop').checked = ls.get('autoRefreshDesktop', false);
 $('#autoRefreshDesktop').addEventListener('change', () => ls.set('autoRefreshDesktop', $('#autoRefreshDesktop').checked));
+
+// ---------------- reply box placeholder and predicted reply ----------------
+// Like the desktop app: after Claude finishes, a likely reply shows in the empty
+// box; Tab (or tapping it on a phone) puts it in. It's never sent on its own.
+state.suggest = null; // { sid, key, text }
+function setReplyPlaceholder() {
+  const sug = state.suggest && state.chat && state.suggest.sid === state.chat.session_id && !state.newChat ? state.suggest.text : '';
+  $('#reply').placeholder = state.replyBusy ? `Claude is replying on ${PC()}…`
+    : state.newChat ? 'What should Claude work on?'
+    : sug && !coarse ? `${sug}   ⇥ Tab` : 'Reply to this chat…';
+  const chip = $('#replySuggest');
+  chip.classList.toggle('hidden', !(sug && coarse && !state.replyBusy && !$('#reply').value));
+  chip.textContent = sug ? `↳ ${sug}` : '';
+}
+function takeSuggestion() {
+  if (!state.suggest?.text || $('#reply').value) return false;
+  $('#reply').value = state.suggest.text;
+  autoGrow($('#reply'));
+  setReplyPlaceholder();
+  $('#reply').focus();
+  return true;
+}
+$('#reply').addEventListener('keydown', (e) => {
+  if (e.key === 'Tab' && !e.shiftKey && !$('#reply').value && state.suggest?.text && state.suggest.sid === state.chat?.session_id) { e.preventDefault(); takeSuggestion(); }
+});
+$('#reply').addEventListener('input', setReplyPlaceholder);
+$('#replySuggest').onclick = takeSuggestion;
+// Ask for one when the chat's last turn has ended and nothing is in flight.
+let suggestTimer = null;
+function suggestSoon() { clearTimeout(suggestTimer); suggestTimer = setTimeout(loadSuggestion, 1200); }
+async function loadSuggestion() {
+  const c = state.chat;
+  if (!c || c.subagent || c._new || state.newChat || (state.pending && !state.pending.done)) return;
+  if (state.byId.get(c.session_id)?.live?.status === 'busy') return;
+  const last = [...(c.entries || [])].reverse().find((e) => !(e.role === 'user' && e.meta) && e.role !== 'tool');
+  if (!last || last.role !== 'assistant' || !last.text) { if (state.suggest?.sid === c.session_id) { state.suggest = null; setReplyPlaceholder(); } return; }
+  const key = `${c.session_id}:${last.i}`;
+  if (state.suggest?.key === key) return;
+  state.suggest = { sid: c.session_id, key, text: '' };
+  setReplyPlaceholder();
+  try {
+    const r = await api(`/api/chat/${c.session_id}/suggest`);
+    if (state.suggest?.key !== key) return;
+    state.suggest.text = r.suggestion || '';
+  } catch { if (state.suggest?.key === key) state.suggest.text = ''; }
+  setReplyPlaceholder();
+}
+
+// ---------------- Send as me: on by default ----------------
+$('#asMe').checked = ls.get('asMe', true);
+$('#asMe').addEventListener('change', () => { ls.set('asMe', $('#asMe').checked); $('#replyBar').dataset.notice = ''; updateReplyState(); });
+
+// The Ask Claude tab starts on the open chat when its conversation is empty.
+function focusAssistantOnChat() {
+  if (state.sideTab !== 'assistant' || !state.chat || state.chat._new) return;
+  if (state.streaming || (state.conv && state.conv.messages?.length)) return;
+  setFocus(state.chat.session_id);
+}
+document.querySelectorAll('.sideTabs [data-side="assistant"]').forEach((b) => b.addEventListener('click', focusAssistantOnChat));
