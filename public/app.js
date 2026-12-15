@@ -963,7 +963,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
       // Ultracode is a Claude Code setting (the "ultracode" word in a message does nothing in a turn run from here).
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -2166,6 +2166,8 @@ document.addEventListener('click', (e) => {
 });
 $('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (state.pcs?.[0]?.id || 'default'));
 $('#autoRefreshDesktop').checked = ls.get('autoRefreshDesktop', false);
+$('#addToDesktop').checked = ls.get('addToDesktop', true);
+$('#addToDesktop').addEventListener('change', () => ls.set('addToDesktop', $('#addToDesktop').checked));
 $('#autoRefreshDesktop').addEventListener('change', () => ls.set('autoRefreshDesktop', $('#autoRefreshDesktop').checked));
 
 // ---------------- reply box placeholder and predicted reply ----------------
