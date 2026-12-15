@@ -70,6 +70,27 @@ const forkIds = () => new Set(conversations.filter((c) => c.mode === 'fork').map
 const startedIds = () => new Set(conversations.filter((c) => c.mode === 'pc' && c.startedHere).map((c) => c.sessionId));
 let lastFastRefresh = 0;
 
+// Restarting the desktop app on a PC so its open chats re-read their transcripts
+// (it doesn't notice turns ChatLens added). One at a time per PC; the page polls the state.
+const refreshes = new Map(); // pcId -> { state: waiting|done|failed, detail, at }
+const refreshAborts = new Map(); // pcId -> AbortController of the waiting one
+function refreshDesktop(pcId, why) {
+  const cur = refreshes.get(pcId);
+  if (cur?.state === 'waiting') return cur;
+  const st = { state: 'waiting', detail: 'Asking the PC…', at: new Date().toISOString(), why };
+  refreshes.set(pcId, st);
+  const ac = new AbortController();
+  refreshAborts.set(pcId, ac);
+  runOnPc({ id: crypto.randomUUID(), kind: 'refresh-desktop', pcId }, {
+    signal: ac.signal,
+    onLine: (o) => { if (o.type === 'chatlens_refresh') Object.assign(st, { state: o.state, detail: o.detail, at: new Date().toISOString() }); },
+    onStatus: (text) => { if (st.state === 'waiting') st.detail = text; },
+  }).then(() => { if (st.state === 'waiting') Object.assign(st, { state: 'failed', detail: 'The PC did not say whether it worked.' }); },
+    (e) => Object.assign(st, { state: 'failed', detail: ac.signal.aborted ? 'Cancelled.' : String(e.message || e), at: new Date().toISOString() }))
+    .finally(() => { if (refreshAborts.get(pcId) === ac) refreshAborts.delete(pcId); });
+  return st;
+}
+
 // ---------- turns ----------
 // Every Claude turn runs independently of any HTTP connection and keeps an
 // event log. Browsers attach to it (and re-attach after a dropped connection,
@@ -406,6 +427,20 @@ async function handle(req, res) {
     }
     return json(res, 200, c);
   }
+  if (p === '/api/refresh-desktop') {
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      const pc = String(body.pc || 'default');
+      if (body.cancel === true) {
+        refreshAborts.get(pc)?.abort();
+        const st = refreshes.get(pc);
+        if (st?.state === 'waiting') Object.assign(st, { state: 'failed', detail: 'Cancelled.' });
+        return json(res, 200, st || { state: 'none' });
+      }
+      return json(res, 200, refreshDesktop(pc, 'button'));
+    }
+    return json(res, 200, refreshes.get(url.searchParams.get('pc') || 'default') || { state: 'none' });
+  }
   if (p === '/api/new-chat' && req.method === 'POST') {
     const body = await readBody(req);
     const cwd = String(body.cwd || '').trim();
@@ -534,6 +569,11 @@ async function ask(req, res) {
         return;
       }
       handle.finish();
+      const pcId = c.pc || index.get(c.sessionId)?.pc || 'default';
+      if (body.refresh_desktop === true && body.as_me === true && handle.hasResult() && !abort.signal.aborted && index.get(c.sessionId)?.desktop?.desktopId) {
+        const st = refreshDesktop(pcId, 'auto');
+        record('desktop_refresh', { state: st.state, detail: st.detail });
+      }
       // Once the new session exists, later replies resume it.
       if (c.newSession && (handle.hasResult() || index.get(c.sessionId))) c.newSession = false;
       if (abort.signal.aborted) throw new Error('Stopped.');

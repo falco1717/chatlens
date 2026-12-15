@@ -115,6 +115,7 @@
           <label class="pill asMe hidden" id="asMeWrap" title="Counts as your own message, so approvals work. The desktop window shows it after you reopen the chat there."><input type="checkbox" id="asMe"> Send as me</label>
         </div>
         <div id="replyNotice" class="notice hidden"></div>
+        <div id="deskRefresh" class="notice hidden"></div>
         <div class="composerBox desk">
           <div class="files" id="replyFiles"></div>
           <textarea id="reply" rows="1" enterkeyhint="send" placeholder="Ask Claude about this chat…"></textarea>
@@ -218,6 +219,14 @@
             <div id="acctMsg" class="acctMsg"></div>
           </form>
           <p class="muted small">The token is kept on the ChatLens server only and is never shown again. ChatLens's assistant uses it. Chats you continue on your PC use that PC's own Claude login.</p>
+        </section>
+        <section>
+          <h4>Claude desktop app</h4>
+          <p class="muted small">The desktop app keeps each open chat in memory, so messages you "Send as me" from here only show in its window after it reloads: when you next send a message there, or when it restarts.</p>
+          <label class="pill"><input type="checkbox" id="autoRefreshDesktop"> Restart the desktop app after "Send as me"</label>
+          <p class="muted small">It waits until no chat in the desktop app is busy. A restart closes the window and stops background commands still running in other chats, and a half-typed message there is lost.</p>
+          <button type="button" id="refreshDesktopNow">Restart the desktop app now</button>
+          <div id="refreshDesktopStatus" class="muted small"></div>
         </section>
         <section id="pcsSection" class="hidden">
           <h4>PCs</h4>

@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
+import { refreshDesktopApp } from '../lib/desktop.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -303,6 +304,17 @@ async function takeOver(sessionId, { answering = false } = {}) {
 async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
+  // Restart the desktop app so its open chats show what ChatLens added.
+  if (job.kind === 'refresh-desktop') {
+    log('job', job.id, 'refreshing the desktop app');
+    const ac = new AbortController();
+    jobsRunning.set(job.id, { kill: () => ac.abort() }); // so Cancel in ChatLens can stop the wait
+    const r = await refreshDesktopApp({ live: liveSessions, signal: ac.signal, onStatus: (detail) => send({ type: 'chatlens_refresh', state: 'waiting', detail }) })
+      .finally(() => jobsRunning.delete(job.id));
+    log('job', job.id, r.ok ? 'desktop app refreshed' : 'desktop refresh failed:', r.ok ? '' : r.detail);
+    await send({ type: 'chatlens_refresh', state: r.ok ? 'done' : 'failed', detail: r.detail });
+    return send({ type: 'chatlens_exit', code: 0 });
+  }
   // Open in the desktop app: relay the message into that live window instead of running it here.
   const live = await liveSessions();
   const desk = !job.newSession && live.find((s) => s.sessionId === job.sessionId && s.entrypoint === 'claude-desktop');

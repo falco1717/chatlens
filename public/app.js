@@ -554,6 +554,7 @@ function renderHeader() {
   $('#replyBar').classList.remove('hidden');
   $('#tabChat').disabled = false;
   $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
+  if (!$('#deskRefresh').innerHTML.includes('Refreshing the desktop app') || !c.desktop_id) $('#deskRefresh').classList.add('hidden');
   setReplyBusy(!!(state.pending && !state.pending.done && state.pending.sessionId === c.session_id));
   if (state.pending) drawPending(true);
   else resumeInline(c.session_id);
@@ -922,7 +923,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   try {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, answering: !!opts.answering, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -985,6 +986,7 @@ function finishPending() {
   updateReplyState();
   drawPending();
   if (p.reply.error) return; // keep the error on screen; the next send replaces it
+  if (p.asMe && state.chat?.desktop_id && state.chat.session_id === p.sessionId) afterAsMe();
   // Swap in the real entries once the chat's transcript has them.
   p.relayed = !!p.reply.relay?.ok;
   p.waitUntil = Date.now() + (p.relayed ? 10 * 60e3 : 20000);
@@ -1967,7 +1969,7 @@ function renderDetails() {
     kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && e.effort[0].toUpperCase() + e.effort.slice(1)),
     kv('Permissions', e.perm && (PERM_LABEL[e.perm] || { dontAsk: 'Read only', auto: 'Auto' }[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
     kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
-  ].join(''));
+  ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
   const conn = det.connectors || [];
   if (conn.length) html += sec('connectors', 'Connectors', `${conn.filter((x) => x.used).length || conn.length}`, conn.map((x) => `<div class="kv"><span>${esc(x.name)}</span><b class="muted">${x.used ? 'used here' : ''}</b></div>`).join(''));
   const outs = det.outputs || [];
@@ -2073,3 +2075,49 @@ async function startNewChat(text) {
   state.first = state.rendered = 0;
   return sendInline(conv, sid, text, {});
 }
+
+// ---------------- refreshing the desktop app ----------------
+// The desktop app shows turns ChatLens added only after it reloads (your next
+// message there, or a restart). ChatLens can restart it on the PC, once no chat in it is busy.
+const pcOf = (sid) => state.byId?.get(sid)?.pc || 'default';
+let refreshTimer = null;
+function showRefresh(st) {
+  const box = $('#deskRefresh');
+  const msg = st.state === 'waiting' ? `<b>Refreshing the desktop app…</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-cancel-refresh>Cancel</button>`
+    : st.state === 'done' ? `<b>Desktop app refreshed.</b> ${esc(st.detail || '')}`
+    : st.state === 'failed' ? `<b>Desktop app not refreshed.</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-refresh-desktop>Try again</button>` : '';
+  if (state.chat?.desktop_id && msg) { box.innerHTML = msg; box.classList.remove('hidden'); }
+  $('#refreshDesktopStatus').textContent = st.state === 'none' ? '' : `${st.state === 'waiting' ? 'Working: ' : st.state === 'done' ? 'Done: ' : 'Failed: '}${st.detail || ''}`;
+  if (st.state === 'done') setTimeout(() => { if ($('#deskRefresh').innerHTML.includes('Desktop app refreshed')) $('#deskRefresh').classList.add('hidden'); }, 15000);
+}
+async function pollRefresh(pc) {
+  clearTimeout(refreshTimer);
+  let st;
+  try { st = await api(`/api/refresh-desktop?pc=${encodeURIComponent(pc)}`); } catch { refreshTimer = setTimeout(() => pollRefresh(pc), 5000); return; }
+  showRefresh(st);
+  if (st.state === 'waiting') refreshTimer = setTimeout(() => pollRefresh(pc), 2500);
+}
+async function refreshDesktopNow(pc) {
+  showRefresh({ state: 'waiting', detail: 'Asking the PC…' });
+  try { showRefresh(await api('/api/refresh-desktop', { method: 'POST', body: JSON.stringify({ pc }) })); } catch (e) { showRefresh({ state: 'failed', detail: e.message }); return; }
+  pollRefresh(pc);
+}
+function afterAsMe() {
+  const pc = pcOf(state.chat.session_id);
+  if (ls.get('autoRefreshDesktop', false)) { showRefresh({ state: 'waiting', detail: 'Waiting for the PC…' }); setTimeout(() => pollRefresh(pc), 1500); return; }
+  const box = $('#deskRefresh');
+  box.innerHTML = `This chat's window in the desktop app shows your message after it reloads: when you next send a message there, or after a restart. Don't answer an old question card there; it was answered here. <button type="button" class="linkish" data-refresh-desktop>Refresh desktop app</button>`;
+  box.classList.remove('hidden');
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-cancel-refresh]')) {
+    const pc = state.chat ? pcOf(state.chat.session_id) : 'default';
+    api('/api/refresh-desktop', { method: 'POST', body: JSON.stringify({ pc, cancel: true }) }).then(showRefresh).catch(() => {});
+    return;
+  }
+  if (!e.target.closest('[data-refresh-desktop]')) return;
+  refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : 'default');
+});
+$('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (state.pcs?.[0]?.id || 'default'));
+$('#autoRefreshDesktop').checked = ls.get('autoRefreshDesktop', false);
+$('#autoRefreshDesktop').addEventListener('change', () => ls.set('autoRefreshDesktop', $('#autoRefreshDesktop').checked));
