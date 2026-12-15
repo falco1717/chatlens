@@ -260,7 +260,8 @@ async function handle(req, res) {
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
-      entries: target.messages.map(viewEntry),
+      earlier: sub ? [] : index.earlierParts(s.id),
+      entries: (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry),
     });
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/entry\/(\d+)$/))) {

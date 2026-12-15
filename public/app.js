@@ -50,6 +50,7 @@ const state = {
 async function loadChats() {
   const r = await api('/api/chats');
   state.chats = r.items;
+  state.chatsLoaded = true;
   state.byId = new Map(r.items.map((c) => [c.session_id, c]));
   // Keep the list scroll position across refreshes.
   const list = $('#chatList'), top = list.scrollTop;
@@ -71,6 +72,48 @@ function groupLabel(iso) {
   if (days < 31) return 'This month';
   return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
+
+const lastAt = (c) => c.last_user_at || c.updated || '';
+function folderLabel(c) {
+  const f = c.folder || c.cwd || '';
+  if (!f || /scratch-workspaces/i.test(f)) return 'No folder';
+  return baseName(f.replace(/[\\/]+$/, ''));
+}
+function desktopListHTML(items, activeId) {
+  const byDesk = new Map(items.filter((c) => c.desktop_id).map((c) => [c.desktop_id, c]));
+  const kids = new Map();
+  const tops = [];
+  for (const c of items) {
+    const parent = c.parent_desktop_id && byDesk.get(c.parent_desktop_id);
+    if (parent && parent !== c) { if (!kids.has(parent.session_id)) kids.set(parent.session_id, []); kids.get(parent.session_id).push(c); }
+    else tops.push(c);
+  }
+  const groups = new Map();
+  for (const c of tops.sort((a, b) => lastAt(b).localeCompare(lastAt(a)))) {
+    const g = state.pcs?.length > 1 && c.pc_name ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(c);
+  }
+  state.openKids ||= new Set();
+  const row = (c, child) => {
+    const ks = (kids.get(c.session_id) || []).sort((a, b) => lastAt(b).localeCompare(lastAt(a)));
+    const open = state.openKids.has(c.session_id) || ks.some((k) => k.session_id === activeId);
+    return `<div class="item drow ${child ? 'child' : ''} ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.title)}">
+        ${c.live ? liveDot(c.live) : ''}<span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show forks"><svg><use href="#i-fork"/></svg>${ks.length}</button>` : ''}<span class="when">${c.live?.status === 'busy' ? '' : esc(fmtShort(lastAt(c)))}</span>
+      </div>` + (open ? ks.map((k) => row(k, true)).join('') : '');
+  };
+  let html = '';
+  for (const [g, cs] of groups) html += `<div class="group folder">${esc(g)}</div>` + cs.map((c) => row(c, false)).join('');
+  return html;
+}
+$('#chatList').addEventListener('click', (e) => {
+  const b = e.target.closest('button.kids');
+  if (!b) return;
+  e.stopPropagation();
+  state.openKids ||= new Set();
+  if (state.openKids.has(b.dataset.kids)) state.openKids.delete(b.dataset.kids); else state.openKids.add(b.dataset.kids);
+  renderList();
+}, true);
 
 function renderList() {
   const list = $('#chatList');
@@ -101,6 +144,15 @@ function renderList() {
       <div class="t">${c.live ? liveDot(c.live) : ''}${esc(c.title)}</div>
       <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
+  // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
+  if (!showForks && !q) {
+    const desk = items.filter((c) => c.desktop_id && !c.prior_of);
+    // A PC without the desktop app still shows its chats.
+    const deskPcs = new Set(desk.map((c) => c.pc));
+    const shown = desk.concat(items.filter((c) => !c.desktop_id && !c.prior_of && !(c.chatlens_fork || c.fork_of) && !deskPcs.has(c.pc)));
+    list.innerHTML = desktopListHTML(shown, activeId) || '<div class="group">No chats</div>';
+    return;
+  }
   let html = '', last = '';
   // Sessions running on the PC right now go first, busy ones on top.
   const live = q || project ? [] : items.filter((c) => c.live).sort((a, b) => (b.live.status === 'busy') - (a.live.status === 'busy') || (b.updated || '').localeCompare(a.updated || ''));
@@ -111,7 +163,7 @@ function renderList() {
     if (g !== last) { html += `<div class="group">${esc(g)}</div>`; last = g; }
     html += row(c);
   }
-  list.innerHTML = html || '<div class="group">No chats</div>';
+  list.innerHTML = html || `<div class="group">${state.chatsLoaded ? 'No chats' : 'Loading chats…'}</div>`;
 }
 
 $('#chatList').addEventListener('click', (e) => {
@@ -161,7 +213,7 @@ async function openChat(id, sub, index) {
     const start = index != null ? Math.max(0, index - 40) : Math.max(0, total - CHUNK);
     state.first = state.rendered = start;
     renderMore(index != null ? index + 40 : total);
-    if (start > 0) addLoadEarlier();
+    addLoadEarlier();
     renderList();
   }
   if (index != null) jumpTo(index);
@@ -174,35 +226,134 @@ function scrollToBottom() {
   requestAnimationFrame(() => { t.scrollTop = t.scrollHeight; }); // after images/markdown settle
 }
 
-function buildEntry(e) {
+// Like the desktop app: your messages as bubbles, Claude's words as plain text,
+// and its tool use folded into one "Read x, ran a command" line per stretch.
+// An entry becomes up to two elements: e<i> (words, cards) and e<i>t (its tool calls).
+const PLAN_TOOL = 'mcp__ccd_turn__update_plan';
+const isPlanTool = (t) => t.name === PLAN_TOOL || t.name === 'TodoWrite';
+const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t));
+function buildEntry(e, prefix = 'e') {
+  const frag = document.createDocumentFragment();
   const div = document.createElement('div');
-  div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}`;
-  div.id = 'e' + e.i;
-  if (!visible(e) || plumbing(e)) div.classList.add('hidden');
-  div.innerHTML = entryHTML(e);
-  // A turn whose only content is a question/next-step card that now sits in the dock: nothing left to show here.
-  if (e.role === 'assistant' && !e.text && (e.tools || []).every((t) => t.q || !$('#showTools').checked) && !div.querySelector('.decCard')) div.classList.add('hidden');
-  return div;
+  div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}${e.from ? ' relayed' : ''}`;
+  div.id = prefix + e.i;
+  if (e.ts) div.title = fmtDate(e.ts);
+  if (e.role === 'tool') {
+    div.classList.add('act');
+    if (e._plumb || plumbing(e)) div.classList.add('hidden');
+  } else if (!visible(e)) div.classList.add('hidden');
+  div.innerHTML = entryHTML(e, prefix);
+  if (e.role === 'assistant') {
+    const tools = actTools(e);
+    if (!div.querySelector('.body > *, .decCard, .planCard, .err')) div.classList.add('hidden');
+    if (tools.length) {
+      const act = document.createElement('div');
+      act.className = 'entry act calls';
+      act.id = prefix + e.i + 't';
+      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input)]));
+      act.innerHTML = tools.map((t) => `<details class="tool"><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('');
+      frag.append(div, act);
+      return frag;
+    }
+  }
+  frag.append(div);
+  return frag;
 }
-// The app's own bookkeeping, e.g. "Shown in the next-step box": results of the question/box tools.
+function replaceEntry(i) {
+  const e = state.chat?.entries[i];
+  const old = [document.getElementById('e' + i), document.getElementById('e' + i + 't')].filter(Boolean);
+  if (!e || !old.length) return;
+  old[0].before(buildEntry(e));
+  old.forEach((x) => x.remove());
+  regroup();
+}
+function removeEntryEls(k, prefix = 'e') { document.getElementById(prefix + k)?.remove(); document.getElementById(prefix + k + 't')?.remove(); }
+// The app's own bookkeeping: results of the question/next-step/plan tools.
 function plumbing(e) {
   if (e.role !== 'tool' || !e.toolUseId || !state.chat) return false;
   const c = state.chat;
   if (!c._decIds || c._decIdsLen !== c.entries.length) {
-    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q).map((t) => t.id)));
+    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q || isPlanTool(t)).map((t) => t.id)));
     c._decIdsLen = c.entries.length;
   }
   return c._decIds.has(e.toolUseId);
 }
+const toolName = (n) => (n.startsWith('mcp__') ? n.split('__').slice(2).join(' ').replace(/_/g, ' ') : n);
+const baseName = (s) => String(s || '').split(/[\\/]/).filter(Boolean).pop() || s;
+// "Read app.js, ran 3 commands, edited 2 files"
+function activityLabel(calls, results, errors) {
+  const n = {}, first = {};
+  const kind = (name) => {
+    if (/^(Read|NotebookRead)$/.test(name)) return 'read';
+    if (/^(Bash|PowerShell|BashOutput|KillShell)$/.test(name)) return 'cmd';
+    if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(name)) return 'edit';
+    if (/^(Grep|Glob|LS)$/.test(name)) return 'search';
+    if (/^(WebFetch|WebSearch)$/.test(name) || /__(navigate|get_page_text|read_page|computer|find|browser_batch|javascript_tool|form_input|tabs_\w+)$/.test(name)) return 'web';
+    if (/^(Agent|Task)$/.test(name)) return 'agent';
+    return 'other';
+  };
+  for (const [name, label] of calls) { const k = kind(name); n[k] = (n[k] || 0) + 1; first[k] ??= [name, label]; }
+  const parts = [];
+  const one = (k, single, many) => { if (n[k]) parts.push(n[k] === 1 ? single(first[k]) : many(n[k])); };
+  one('read', ([, l]) => `read ${baseName(l)}`, (c) => `read ${c} files`);
+  one('cmd', () => 'ran a command', (c) => `ran ${c} commands`);
+  one('edit', ([, l]) => `edited ${baseName(l)}`, (c) => `edited ${c} files`);
+  one('search', () => 'searched', (c) => `searched ${c} times`);
+  one('web', () => 'used the browser', (c) => `${c} browser steps`);
+  one('agent', () => 'ran an agent', (c) => `ran ${c} agents`);
+  one('other', ([name]) => `used ${toolName(name)}`, (c) => `${c} other tools`);
+  if (!parts.length) parts.push(results ? `${results} tool result${results > 1 ? 's' : ''}` : 'worked');
+  if (errors) parts.push(`${errors} failed`);
+  const s = parts.join(', ');
+  return s[0].toUpperCase() + s.slice(1);
+}
+// Fold each stretch of tool calls and results into one summary line.
+function regroup() {
+  const t = $('#transcript');
+  t.querySelectorAll(':scope > .actSum').forEach((x) => x.remove());
+  const expandAll = $('#showTools').checked;
+  let run = [];
+  const flush = () => {
+    const shown = run.filter((el) => !el.classList.contains('hidden'));
+    if (shown.length) {
+      const calls = shown.flatMap((el) => (el.dataset.tools ? JSON.parse(el.dataset.tools) : []));
+      const results = shown.filter((el) => el.classList.contains('tool'));
+      const errors = results.filter((el) => el.querySelector('details.err')).length;
+      const key = shown[0].id;
+      const open = expandAll || state.openActs?.has(key);
+      const b = document.createElement('button');
+      b.className = 'actSum' + (open ? ' open' : '');
+      b.dataset.key = key;
+      b.innerHTML = `<span>${esc(activityLabel(calls, results.length, errors))}</span><svg><use href="#i-down"/></svg>`;
+      t.insertBefore(b, shown[0]);
+      for (const el of shown) el.classList.toggle('folded', !open);
+    }
+    run = [];
+  };
+  for (const el of t.children) {
+    if (el.classList.contains('act')) run.push(el);
+    else if (el.classList.contains('hidden') || el.classList.contains('actSum')) continue;
+    else flush();
+  }
+  flush();
+}
+$('#transcript').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.actSum');
+  if (!b) return;
+  state.openActs ||= new Set();
+  if (state.openActs.has(b.dataset.key)) state.openActs.delete(b.dataset.key); else state.openActs.add(b.dataset.key);
+  regroup();
+});
 
 function addLoadEarlier() {
   const t = $('#transcript');
   t.querySelector('.loadEarlier')?.remove();
-  if (!state.first) return;
+  const parts = (state.chat?.earlier?.length || 0) - (state.chat?._partsShown || 0);
+  if (!state.first && parts <= 0) return;
   const b = document.createElement('button');
   b.className = 'loadMore loadEarlier';
-  b.textContent = `Load earlier messages (${state.first})`;
-  b.onclick = () => renderEarlier(state.first - CHUNK);
+  b.textContent = state.first ? `Load earlier messages (${state.first})` : 'Show earlier in this chat';
+  b.onclick = () => (state.first ? renderEarlier(state.first - CHUNK) : loadEarlierPart());
   t.insertBefore(b, t.firstChild);
 }
 
@@ -218,6 +369,37 @@ function renderEarlier(from) {
   t.insertBefore(frag, t.firstChild);
   state.first = from;
   addLoadEarlier();
+  regroup();
+  t.scrollTop = prevTop + (t.scrollHeight - prevH);
+}
+
+// A desktop chat that was compacted or rewound continues in a new transcript;
+// the app still scrolls back through the old one, so ChatLens does too.
+async function loadEarlierPart() {
+  const c = state.chat;
+  const k = (c.earlier?.length || 0) - (c._partsShown || 0) - 1;
+  if (k < 0) return;
+  const part = c.earlier[k];
+  const r = await api(`/api/chat/${part.session_id}?end=${part.end}`);
+  if (state.chat !== c) return;
+  const planIds = new Set(r.entries.flatMap((x) => (x.tools || []).filter(isPlanTool).map((t) => t.id)));
+  const t = $('#transcript');
+  const prevH = t.scrollHeight, prevTop = t.scrollTop;
+  const frag = document.createDocumentFragment();
+  for (const e of r.entries) {
+    (e.tools || []).forEach((x) => { x.q = undefined; }); // old questions are long answered
+    if (e.role === 'tool' && planIds.has(e.toolUseId)) e._plumb = true;
+    frag.appendChild(buildEntry(e, `p${k}_`));
+  }
+  const div = document.createElement('div');
+  div.className = 'partDivider';
+  div.textContent = 'Continued in a new transcript';
+  frag.appendChild(div);
+  t.querySelector('.loadEarlier')?.remove();
+  t.insertBefore(frag, t.firstChild);
+  c._partsShown = (c._partsShown || 0) + 1;
+  addLoadEarlier();
+  regroup();
   t.scrollTop = prevTop + (t.scrollHeight - prevH);
 }
 
@@ -226,11 +408,12 @@ function renderHeader() {
   $('#empty').classList.add('hidden');
   $('#chatHeader').classList.remove('hidden');
   $('#chatTitle').textContent = c.subagent ? `${c.title} › ${c.subagent_description || c.subagent}` : c.title;
+  const li = state.byId.get(c.session_id);
   $('#chatMeta').innerHTML = [
-    esc(c.cwd || c.project), `${fmtDate(c.created)} → ${fmtDate(c.updated)}`, c.model && esc(c.model),
-    c.cost_usd != null && `$${c.cost_usd.toFixed(2)}`, c.git_branch && c.git_branch !== 'HEAD' && `branch ${esc(c.git_branch)}`,
-    `id ${c.session_id}`, c.desktop_id && `desktop ${esc(c.desktop_id)}`, c.archived && 'archived',
+    esc(li ? folderLabel(li) : (c.cwd || c.project)), esc(fmtShort(c.updated)), c.model && esc(c.model.replace(/^claude-/, '')),
+    c.git_branch && c.git_branch !== 'HEAD' && `branch ${esc(c.git_branch)}`, c.archived && 'archived',
   ].filter(Boolean).join(' · ');
+  $('#chatMeta').title = [c.cwd, `${fmtDate(c.created)} → ${fmtDate(c.updated)}`, `transcript ${c.session_id}`, c.desktop_id && `desktop ${c.desktop_id}`, c.cost_usd != null && `$${c.cost_usd.toFixed(2)}`].filter(Boolean).join('\n');
   const sel = $('#subagent');
   if (c.subagents.length) {
     sel.classList.remove('hidden');
@@ -285,7 +468,7 @@ async function tail() {
       const redrawFrom = Math.max(r.start, state.first || 0);
       if (state.rendered > redrawFrom) {
         // re-draw the changed tail in place
-        for (let k = redrawFrom; k < state.rendered; k++) document.getElementById('e' + k)?.remove();
+        for (let k = redrawFrom; k < state.rendered; k++) removeEntryEls(k);
         state.rendered = redrawFrom;
         renderMore(allShown ? chat.entries.length : redrawFrom);
       } else if (state.rendered < chat.entries.length) {
@@ -307,30 +490,38 @@ $('#subagent').addEventListener('change', (e) => { location.hash = `#/chat/${sta
 
 function visible(e) {
   if (e.role === 'user' && e.meta && !$('#showMeta').checked) return false;
-  if (e.role === 'tool' && !$('#showTools').checked) return false;
-  if (e.role === 'assistant' && !e.text && !$('#showTools').checked && !(e.tools || []).some((t) => t.q)) return false;
   return true;
 }
+// The latest step list Claude showed (update_plan / TodoWrite), drawn like the app's task list.
+function planHTML(e) {
+  const p = (e.tools || []).filter(isPlanTool).map((t) => { try { return JSON.parse(t.input); } catch { return null; } }).filter((x) => x && (x.items || x.todos)).at(-1);
+  if (!p) return '';
+  const items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
+  return `<div class="planCard">${items.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`;
+}
 
-function entryHTML(e) {
-  let who = { user: 'You', assistant: 'Claude', tool: 'Tool result', summary: 'Compaction summary' }[e.role] || e.role;
-  if (e.from) who = e.from === 'ChatLens' ? 'You · via ChatLens' : `From ${esc(e.from)}`;
-  const head = `<div class="who"><a href="#/chat/${state.chat.session_id}${state.chat.subagent ? '/sub/' + state.chat.subagent : ''}@${e.i}">#${e.i}</a><span>${who}${e.sidechain ? ' · subagent' : ''}${e.meta ? ' · system' : ''}</span><span>${fmtDate(e.ts)}</span></div>`;
+function entryHTML(e, prefix = 'e') {
+  // Only system notes and messages from elsewhere get a label; the rest reads like the app.
+  let who = '';
+  if (e.from) who = e.from === 'ChatLens' ? 'via ChatLens' : `from ${esc(e.from)}`;
+  else if (e.meta) who = 'system';
+  else if (e.sidechain) who = 'subagent';
+  const head = who ? `<div class="who"><span>${who}</span></div>` : '';
   if (e.role === 'tool') {
-    return `<details class="tool ${e.isError ? 'err' : ''}"><summary>↳ result${e.isError ? ' (error)' : ''}: ${esc((e.text || '').slice(0, 140))}</summary><pre>${esc(e.text)}</pre>${e.more ? `<button class="more" data-full="${e.i}">Load full output</button>` : ''}</details>`;
+    return `<details class="tool result ${e.isError ? 'err' : ''}"><summary>${e.isError ? 'Error: ' : ''}${esc((e.text || '').slice(0, 160)) || '(no output)'}</summary><pre>${esc(e.text)}</pre>${e.more ? `<button class="more" data-full="${e.i}">Load full output</button>` : ''}</details>`;
   }
   if (e.role === 'assistant') {
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('');
-    const tools = $('#showTools').checked ? (e.tools || []).filter((t) => !t.q).map((t) => `<details class="tool"><summary>${esc(t.name)} ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('') : '';
-    return head + `<div class="body">${e.text ? md(e.text) : ''}${tools}${cards}${e.error ? '<div class="err">API error</div>' : ''}</div>`;
+    return `<div class="body">${e.text ? md(e.text) : ''}</div>${planHTML(e)}${cards}${e.error ? '<div class="err">API error</div>' : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
     const [main, list] = e.text.split('\n\n[Attached files — open them with the Read tool]\n');
     const names = list.split('\n').map((l) => /^- (.+?) \(/.exec(l)?.[1]).filter(Boolean).map((p) => ({ name: p.split(/[\\/]/).pop() }));
-    return head + `<div class="body">${esc(main)}</div>${filesLine(names)}`;
+    return `<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
-  if (e.role === 'summary') return head + `<details class="tool"><summary>Context was compacted here — show the summary Claude carried forward (${Math.round(e.text.length / 1000)}k chars)</summary><div class="body" style="padding:6px 12px">${md(e.text)}</div></details>`;
+  if (e.role === 'summary') return `<details class="compact"><summary>Conversation compacted</summary><div class="body">${md(e.text)}</div></details>`;
+  if (e.role === 'user' && !e.meta) return `<div class="body">${esc(e.text)}</div>${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 // Pick the most telling field of a tool input for the one-line header.
@@ -355,6 +546,7 @@ function renderMore(upTo) {
   if (pend) $('#transcript').insertBefore(frag, pend); else $('#transcript').appendChild(frag);
   state.rendered = end;
   updateDock();
+  regroup();
   if (end < cap) {
     const b = document.createElement('button');
     b.className = 'loadMore';
@@ -391,16 +583,17 @@ $('#transcript').addEventListener('click', async (ev) => {
   const r = await api(`/api/chat/${state.chat.session_id}/entry/${i}${sub ? '?sub=' + sub : ''}`);
   const e = state.chat.entries[i];
   if (e.role === 'tool') { e.text = r.text; e.more = false; }
-  else if (r.tools) { e.tools = r.tools.map((t) => ({ name: t.name, input: t.input })); }
-  const el = document.getElementById('e' + i);
-  el.innerHTML = entryHTML(e);
-  el.querySelectorAll('details').forEach((d) => (d.open = true));
+  else if (r.tools) { e.tools = e.tools.map((t, k) => ({ ...t, input: r.tools[k]?.input ?? t.input, more: false })); }
+  replaceEntry(i);
+  [document.getElementById('e' + i), document.getElementById('e' + i + 't')].forEach((el) => el?.querySelectorAll('details').forEach((d) => (d.open = true)));
 });
 
-['#showTools', '#showMeta'].forEach((s) => $(s).addEventListener('change', () => {
+$('#showTools').addEventListener('change', () => { if (state.chat) { state.openActs = new Set(); regroup(); } });
+['#showMeta'].forEach((s) => $(s).addEventListener('change', () => {
   if (!state.chat) return;
   const top = $('#transcript').scrollTop, from = state.first || 0, to = state.rendered;
   $('#transcript').innerHTML = '';
+  state.chat._partsShown = 0;
   state.first = state.rendered = from;
   renderMore(to);
   addLoadEarlier();
@@ -1292,9 +1485,7 @@ function updateDock() {
 }
 
 function redrawEntry(i) {
-  const el = document.getElementById('e' + i);
-  const e = state.chat?.entries[i];
-  if (el && e) el.replaceWith(buildEntry(e)); // rebuild: an answered card shows here again
+  replaceEntry(i); // rebuild: an answered card shows here again
 }
 // After the chat moves on, earlier cards close.
 function refreshDecisionCards() {
@@ -1434,7 +1625,8 @@ async function resumeInline(sessionId) {
     if (e.role === 'user' && !e.meta && (e.text || '').startsWith(text.slice(0, 200))) { startTotal = k; break; }
   }
   if (startTotal < state.rendered) {
-    for (let k = startTotal; k < state.rendered; k++) document.getElementById('e' + k)?.remove();
+    for (let k = startTotal; k < state.rendered; k++) removeEntryEls(k);
+    regroup();
     state.rendered = startTotal;
   }
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
