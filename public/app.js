@@ -164,7 +164,7 @@ function renderList() {
     const desk = items.filter((c) => c.desktop_id && !c.prior_of);
     // A PC without the desktop app still shows its chats.
     const deskPcs = new Set(desk.map((c) => c.pc));
-    const shown = desk.concat(items.filter((c) => !c.desktop_id && !c.prior_of && !(c.chatlens_fork || c.fork_of) && !deskPcs.has(c.pc)));
+    const shown = desk.concat(items.filter((c) => !c.desktop_id && !c.prior_of && ((!(c.chatlens_fork || c.fork_of) && !deskPcs.has(c.pc)) || c.started_here)));
     list.innerHTML = desktopListHTML(shown, activeId) || '<div class="group">No chats</div>';
     return;
   }
@@ -224,6 +224,7 @@ const CHUNK = 150;
 
 async function openChat(id, sub, index) {
   const key = id + '|' + (sub || '');
+  if (state.newChat) leaveNewChat();
   if (state.chat?._key !== key) {
     $('#transcript').innerHTML = '<div class="muted" style="text-align:center;padding:40px">Loading…</div>';
     try {
@@ -268,7 +269,7 @@ function buildEntry(e, prefix = 'e', sid = '') {
     div.classList.add('act');
     if (e._plumb || plumbing(e)) div.classList.add('hidden');
   } else if (!visible(e)) div.classList.add('hidden');
-  div.innerHTML = entryHTML(e, prefix);
+  div.innerHTML = entryHTML(e, prefix, sid);
   if (e.role === 'assistant') {
     const tools = actTools(e);
     if (!div.querySelector('.body > *, .decCard, .planCard, .err')) div.classList.add('hidden');
@@ -429,7 +430,7 @@ async function toolInput(ref) {
 }
 function diffHTML(name, raw) {
   let inp;
-  try { inp = JSON.parse(raw); } catch { return `<pre class="diff">${esc(raw)}</pre><div class="muted small">Too long to show as a diff.</div>`; }
+  try { inp = JSON.parse(raw); } catch { return `<div class="muted small diffNote">${name === 'Write' ? 'Wrote the whole file' : 'A large edit'}: too long to show here.</div>`; }
   const lines = (x) => (typeof x === 'string' && x.length ? x.replace(/\n$/, '').split('\n') : []);
   const blocks = name === 'MultiEdit' ? (inp.edits || []).map((x) => [x.old_string, x.new_string])
     : name === 'Edit' ? [[inp.old_string, inp.new_string]]
@@ -454,7 +455,7 @@ async function openFileDiff(row, show) {
     box.innerHTML = parts.join('');
   } catch (e) { box.dataset.loaded = ''; box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
-$('#transcript').addEventListener('click', (ev) => {
+for (const host of ['#transcript', '#details']) $(host).addEventListener('click', (ev) => {
   const row = ev.target.closest('.fcRow');
   if (row) return openFileDiff(row);
   const card = ev.target.closest('.filesCard');
@@ -557,6 +558,8 @@ function renderHeader() {
   if (state.pending) drawPending(true);
   else resumeInline(c.session_id);
   updateLivePill();
+  applyChatSettings();
+  loadDetails();
   scheduleTail(true);
   $('#chatHeader').classList.remove('tools-open'); $('#btnTools').setAttribute('aria-expanded', 'false');
 }
@@ -566,7 +569,7 @@ function updateLivePill() {
   updateReplyState();
   const l = state.byId.get(state.chat.session_id)?.live;
   let pill = $('#livePill');
-  updateDock(); regroup();
+  updateDock(); regroup(); renderDetails();
   if (!l) { pill?.remove(); return; }
   if (!pill) { pill = document.createElement('span'); pill.id = 'livePill'; $('#chatTitle').prepend(pill); }
   pill.className = `livePill ${l.status === 'busy' ? '' : 'idle'}`;
@@ -606,10 +609,12 @@ async function tail() {
       }
       if (stick) t.scrollTop = t.scrollHeight;
       refreshDecisionCards();
+      if (chat._new && r.total) delete chat._new;
+      detailsSoon();
     }
     settlePending();
   } catch (e) {
-    if (/not found/i.test(e.message)) return; // the chat was deleted: stop following it
+    if (/not found/i.test(e.message) && !chat._new) return; // the chat was deleted: stop following it
     /* offline: try again later */
   }
   scheduleTail(state.pending?.done && state.pending.sessionId === chat.session_id ? false : undefined);
@@ -623,7 +628,13 @@ function visible(e) {
   return true;
 }
 
-function entryHTML(e, prefix = 'e') {
+// Pictures attached to a message, drawn above its bubble like the desktop app does.
+function imgsHTML(e, sid) {
+  if (!e.imgs || (!sid && state.chat?.subagent)) return '';
+  const id = sid || state.chat?.session_id;
+  return `<div class="imgs">${Array.from({ length: e.imgs }, (_, k) => `<button type="button" class="thumb" data-src="/img/${id}/${e.i}/${k}" aria-label="Open image ${k + 1}"><img loading="lazy" alt="" src="/img/${id}/${e.i}/${k}"></button>`).join('')}</div>`;
+}
+function entryHTML(e, prefix = 'e', sid = '') {
   // Only system notes and messages from elsewhere get a label; the rest reads like the app.
   let who = '';
   if (e.from) who = e.from === 'ChatLens' ? 'via ChatLens' : `from ${esc(e.from)}`;
@@ -641,10 +652,10 @@ function entryHTML(e, prefix = 'e') {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
     const [main, list] = e.text.split('\n\n[Attached files — open them with the Read tool]\n');
     const names = list.split('\n').map((l) => /^- (.+?) \(/.exec(l)?.[1]).filter(Boolean).map((p) => ({ name: p.split(/[\\/]/).pop() }));
-    return `<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
+    return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
   if (e.role === 'summary') return `<details class="tool compactSum"><summary>Compacted the session</summary><div class="body">${md(e.text)}</div></details>`;
-  if (e.role === 'user' && !e.meta) return `<div class="body">${esc(e.text)}</div>${head}`;
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 // Pick the most telling field of a tool input for the one-line header.
@@ -755,8 +766,9 @@ function setView(v) {
   if (v !== 'claude' && claudeIsOpen()) closeClaude();
   document.body.dataset.view = v;
 }
-function openClaude() {
-  $('#claudeDot').classList.add('hidden');
+function openClaude(tab = 'assistant') {
+  setSideTab(tab);
+  if (tab === 'assistant') $('#claudeDot').classList.add('hidden');
   if (mqDesktop.matches) return;
   if (mqPhone.matches) document.body.dataset.view = 'claude';
   else document.body.classList.add('claude-open');
@@ -770,14 +782,14 @@ function closeClaude(fromPop) {
   if (!fromPop && history.state?.claude) history.back();
 }
 window.addEventListener('popstate', (e) => { if (!e.state?.claude && claudeIsOpen()) closeClaude(true); });
-document.querySelectorAll('.openClaude').forEach((b) => (b.onclick = openClaude));
+document.querySelectorAll('.openClaude').forEach((b) => (b.onclick = () => openClaude(b.classList.contains('big') ? 'assistant' : state.sideTab)));
 $('#btnCloseClaude').onclick = () => closeClaude();
 $('#scrim').onclick = () => closeClaude();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('claude-open')) closeClaude(); });
 $('#tabbar').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-go]');
   if (!b || b.disabled) return;
-  if (b.dataset.go === 'claude') openClaude(); else setView(b.dataset.go);
+  if (b.dataset.go === 'claude') openClaude(state.sideTab); else setView(b.dataset.go);
 });
 $('#btnBack').onclick = () => setView('list');
 $('#btnFilters').onclick = () => {
@@ -812,6 +824,7 @@ function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(el.
 state.replyMode = ls.get('replyMode2', 'continue');
 function setReplyMode(mode) {
   state.replyMode = mode; ls.set('replyMode2', mode);
+  $('#replyBar').classList.toggle('mode-ask', mode === 'ask');
   document.querySelectorAll('.replyModes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('#reply').placeholder = mode === 'continue' ? 'Reply to continue this chat…' : 'Ask about this chat (separate conversation)…';
   $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
@@ -861,6 +874,7 @@ $('#replyBar').addEventListener('submit', async (e) => {
     return replyNotice('A reply from ChatLens is still running in another chat. Wait for it to finish first.');
   }
   const text = $('#reply').value.trim();
+  if (state.newChat) return startNewChat(text);
   if (!state.chat) return;
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
   if (!text && !readyFiles('reply').length) return;
@@ -873,7 +887,9 @@ $('#replyBar').addEventListener('submit', async (e) => {
   attach.prompt.push(...attach.reply.splice(0)); renderFiles('reply'); renderFiles('prompt');
   $('#reply').value = ''; autoGrow($('#reply')); $('#reply').blur();
   $('#prompt').value = text;
-  openClaude();
+  if ([...$('#model').options].some((o) => o.value === $('#replyModel').value)) $('#model').value = $('#replyModel').value;
+  $('#effort').value = $('#replyEffort').value;
+  openClaude('assistant');
   $('#composer').requestSubmit();
 });
 
@@ -889,6 +905,9 @@ async function continueInline(sessionId, text, opts = {}) {
     if (!r.ok) throw new Error(j.error || r.statusText);
     conv = j;
   } catch (err) { replyNotice(esc(err.message)); return; }
+  return sendInline(conv, sessionId, text, opts);
+}
+async function sendInline(conv, sessionId, text, opts = {}) {
   $('#reply').value = ''; autoGrow($('#reply')); if (coarse) $('#reply').blur();
   const asMe = opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked);
   const files = opts.noFiles ? [] : takeFiles('reply');
@@ -903,7 +922,7 @@ async function continueInline(sessionId, text, opts = {}) {
   try {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#model').value, effort: $('#effort').value, full_tools: $('#fullTools').checked, as_me: asMe, answering: !!opts.answering, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, answering: !!opts.answering, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -947,7 +966,7 @@ function drawPending(scroll) {
     t.appendChild(el); // always last
     const r = p.reply;
     el.innerHTML = `
-      <div class="entry user"><div class="who"><span>You · from ChatLens</span></div><div class="body">${esc(p.text)}</div>${filesLine(p.files)}</div>
+      <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
         ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
         ${p.done && !p.relayed ? '' : `<div class="pendingStatus">${esc(p.status || '')}</div>`}
@@ -1328,6 +1347,7 @@ $('#btnStop').onclick = () => { if (state.streaming?.convId) api('/api/stop', { 
 
 // ---------------- routing & boot ----------------
 function route() {
+  if (location.hash === '#/new') return showNewChat();
   const m = location.hash.match(/^#\/chat\/([\w-]+)(?:\/sub\/([\w-]+))?(?:@(\d+))?/);
   if (!m) return;
   // A chat link (from the list, or a citation in Claude's answer) shows the chat.
@@ -1369,6 +1389,8 @@ async function pollStatus() {
     }
     if (!$('#model').options.length) {
       $('#model').innerHTML = s.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join('');
+      $('#replyModel').innerHTML = $('#model').innerHTML;
+      applyChatSettings();
       $('#model').value = ls.get('model', 'claude-opus-5-5');
       $('#effort').value = ls.get('effort', 'high');
       $('#fullTools').checked = ls.get('fullTools', true);
@@ -1710,12 +1732,22 @@ const attach = { reply: [], prompt: [] };
 const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const readyFiles = (t) => attach[t].filter((f) => f.id);
 const uploading = (t) => attach[t].some((f) => !f.id && !f.error);
-function takeFiles(t) { const ready = readyFiles(t); attach[t] = []; renderFiles(t); return ready.map(({ id, name, type, size }) => ({ id, name, type, size })); }
-function filesLine(files) { return files?.length ? `<div class="msgFiles">${files.map((f) => `<span>📎 ${esc(f.name)}</span>`).join('')}</div>` : ''; }
+function takeFiles(t) { const ready = readyFiles(t); attach[t] = []; renderFiles(t); return ready.map(({ id, name, type, size, url }) => ({ id, name, type, size, url })); }
+function filesLine(files) {
+  if (!files?.length) return '';
+  const pics = files.filter((f) => f.url && /^image\//.test(f.type || ''));
+  const rest = files.filter((f) => !pics.includes(f));
+  return (pics.length ? `<div class="imgs">${pics.map((f) => `<button type="button" class="thumb" data-src="${f.url}" aria-label="Open ${esc(f.name)}"><img alt="" src="${f.url}"></button>`).join('')}</div>` : '') +
+    (rest.length ? `<div class="msgFiles">${rest.map((f) => `<span>📎 ${esc(f.name)}</span>`).join('')}</div>` : '');
+}
 
 function renderFiles(t) {
   const box = $(t === 'reply' ? '#replyFiles' : '#promptFiles');
-  box.innerHTML = attach[t].map((f, i) => `
+  box.innerHTML = attach[t].map((f, i) => f.url ? `
+    <div class="fileThumb ${f.error ? 'error' : f.id ? '' : 'uploading'}" title="${esc(f.error || f.name)}">
+      <img src="${f.url}" alt="">${f.error ? '<span class="ftNote">failed</span>' : f.id ? '' : '<span class="ftNote">…</span>'}
+      <button type="button" class="fx" data-t="${t}" data-i="${i}" aria-label="Remove ${esc(f.name)}"><svg><use href="#i-close"/></svg></button>
+    </div>` : `
     <div class="fileChip ${f.error ? 'error' : f.id ? '' : 'uploading'}" title="${esc(f.error || f.name)}">
       ${f.url ? `<img src="${f.url}" alt="">` : `<span class="ficon">${esc((f.name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase())}</span>`}
       <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsize">${f.error ? 'failed' : f.id ? fmtSize(f.size) : 'uploading…'}</span></span>
@@ -1723,7 +1755,7 @@ function renderFiles(t) {
     </div>`).join('');
 }
 document.addEventListener('click', (e) => {
-  const x = e.target.closest('.fileChip .fx');
+  const x = e.target.closest('.fileChip .fx, .fileThumb .fx');
   if (x) { const f = attach[x.dataset.t].splice(Number(x.dataset.i), 1)[0]; if (f?.url) URL.revokeObjectURL(f.url); renderFiles(x.dataset.t); }
 });
 
@@ -1802,4 +1834,242 @@ async function resumeInline(sessionId) {
     update: () => drawPending(),
     finish: () => finishPending(),
   });
+}
+
+// ---------------- reply box: model, effort and permissions, like the desktop app ----------------
+// Each chat opens with its own settings from the desktop app; changes stick per chat for this visit.
+state.chatOpts = new Map();
+const PERM_LABEL = { bypassPermissions: 'Bypass permissions', acceptEdits: 'Accept edits', plan: 'Plan mode', default: 'Ask permissions' };
+const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+)(?:-\d{8})?$/, ' $1.$2').replace(/^\w/, (x) => x.toUpperCase());
+function setSel(sel, v, label) {
+  if (v == null || v === '') return;
+  if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(label || v, v));
+  sel.value = v;
+}
+function optsKey() { return state.newChat ? '__new' : state.chat?.session_id; }
+function applyChatSettings() {
+  const key = optsKey();
+  const o = (key && state.chatOpts.get(key)) || {};
+  const st = (!state.newChat && state.chat?.settings) || {};
+  if ($('#replyModel').options.length) setSel($('#replyModel'), o.model || st.model || ls.get('model', 'claude-opus-5-5'), modelLabel(o.model || st.model || ''));
+  setSel($('#replyEffort'), o.effort || st.effort || ls.get('effort', 'high'));
+  let perm = o.perm || st.perm || 'bypassPermissions';
+  if (!PERM_LABEL[perm]) perm = perm === 'auto' ? 'acceptEdits' : 'default';
+  setSel($('#replyPerm'), perm);
+  $('#replyPerm').classList.toggle('danger', perm === 'bypassPermissions');
+  const li = state.chat && state.byId?.get(state.chat.session_id);
+  const where = state.newChat ? 'new chat' : li ? folderLabel(li) : baseName(state.chat?.cwd || '');
+  $('#replyEnv').innerHTML = `<svg><use href="#i-box"/></svg>${esc(state.newChat ? (state.pcName || 'your PC') : PC())}${where ? ` · ${esc(where)}` : ''}`;
+}
+for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) {
+  $(id).addEventListener('change', () => {
+    const key = optsKey();
+    if (key) state.chatOpts.set(key, { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value });
+    $('#replyPerm').classList.toggle('danger', $('#replyPerm').value === 'bypassPermissions');
+  });
+}
+
+// ---------------- talk to type ----------------
+// The browser's own speech recognition (Chrome and Edge send the audio to their speech service).
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let dictation = null;
+document.querySelectorAll('.micBtn').forEach((b) => {
+  if (!SpeechRec) { b.classList.add('hidden'); return; }
+  b.onclick = () => {
+    if (dictation) { dictation.stop(); return; }
+    const ta = $('#' + b.dataset.target);
+    const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
+    let said = '';
+    const rec = new SpeechRec();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = !coarse;
+    rec.onresult = (e) => {
+      let interim = '';
+      for (let k = e.resultIndex; k < e.results.length; k++) {
+        if (e.results[k].isFinal) said += e.results[k][0].transcript; else interim += e.results[k][0].transcript;
+      }
+      ta.value = base + said + interim; autoGrow(ta);
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') (b.dataset.target === 'reply' ? replyNotice : setStatus)('The browser blocked the microphone. Allow it for this site to talk to type.');
+    };
+    rec.onend = () => { dictation = null; b.classList.remove('rec'); b.setAttribute('aria-label', 'Dictate'); ta.value = base + said; autoGrow(ta); ta.focus(); };
+    dictation = rec;
+    b.classList.add('rec'); b.setAttribute('aria-label', 'Stop dictating');
+    try { rec.start(); } catch { dictation = null; b.classList.remove('rec'); }
+  };
+});
+
+// ---------------- pictures: full size on click ----------------
+document.addEventListener('click', (e) => {
+  const th = e.target.closest('.thumb');
+  if (!th) return;
+  let lb = $('#lightbox');
+  if (!lb) { lb = document.createElement('div'); lb.id = 'lightbox'; lb.onclick = () => lb.classList.add('hidden'); document.body.appendChild(lb); }
+  lb.innerHTML = `<img src="${esc(th.dataset.src)}" alt="">`;
+  lb.classList.remove('hidden');
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#lightbox')?.classList.add('hidden'); });
+
+// ---------------- the side panel: chat details or the assistant ----------------
+state.sideTab = ls.get('sideTab', 'details');
+function setSideTab(t) {
+  state.sideTab = t; ls.set('sideTab', t);
+  $('#claude').classList.toggle('side-details', t === 'details');
+  $('#claude').classList.toggle('side-assistant', t === 'assistant');
+  document.querySelectorAll('.sideTabs [data-side]').forEach((b) => { b.classList.toggle('on', b.dataset.side === t); b.setAttribute('aria-selected', b.dataset.side === t); });
+  if (t === 'details') loadDetails();
+}
+document.querySelectorAll('.sideTabs [data-side]').forEach((b) => (b.onclick = () => { setSideTab(b.dataset.side); if (b.dataset.side === 'assistant') $('#claudeDot').classList.add('hidden'); }));
+$('#btnCloseSide').onclick = () => closeClaude();
+setSideTab(state.sideTab);
+
+state.openSecs = new Set(ls.get('openSecs', ['tasks', 'background', 'env']));
+let detailsTimer = null;
+function detailsSoon() { clearTimeout(detailsTimer); detailsTimer = setTimeout(loadDetails, 4000); }
+async function loadDetails() {
+  if (state.sideTab !== 'details') return;
+  const c = state.chat;
+  if (!c || c._new) { state.details = null; return renderDetails(); }
+  const sid = c.session_id;
+  try {
+    const d = await api(`/api/chat/${sid}/details`);
+    if (state.chat?.session_id !== sid) return;
+    state.details = { sid, d };
+  } catch (e) { if (state.chat?.session_id === sid) $('#details').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  renderDetails();
+}
+function renderDetails() {
+  const box = $('#details');
+  if (!box || state.sideTab !== 'details') return;
+  const c = state.chat;
+  if (state.newChat || c?._new) {
+    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permissions under the reply box. Its environment, tasks and files show here once it starts.</p></div>`;
+    return;
+  }
+  if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, tasks, background work and the files it changed.</div>'; return; }
+  const det = state.details?.sid === c.session_id ? state.details.d : null;
+  if (!det) { box.innerHTML = '<div class="dEmpty">Loading…</div>'; return; }
+  const open = (k) => (state.openSecs.has(k) ? 'open' : '');
+  const sec = (k, title, val, body) => `<details class="sideSec" data-sec="${k}" ${open(k)}><summary><span class="sTitle">${title}</span><svg class="chev"><use href="#i-down"/></svg><span class="fill"></span><span class="sVal">${val}</span></summary><div class="sBody">${body}</div></details>`;
+  const kv = (k, v, cls = '') => (v ? `<div class="kv"><span>${k}</span><b class="${cls}" title="${esc(v)}">${esc(v)}</b></div>` : '');
+  const live = state.byId?.get(c.session_id)?.live;
+  const e = det.env;
+  let html = `<div class="dStatus">${live ? liveDot(live) + esc(live.status === 'busy' ? 'Working' : live.desktop ? 'Open in the desktop app' : 'Running') : '<i class="ldot off"></i>Not running'}<span class="fill"></span><span class="muted">${esc(fmtShort(c.updated))}</span></div>`;
+  const plan = currentPlan(c.entries || []);
+  if (plan) html += sec('tasks', 'Tasks', `${plan.filter((x) => x.status === 'completed').length}/${plan.length}`, `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`);
+  const bg = det.background || [];
+  const running = bg.filter((b) => b.status === 'running').length;
+  if (bg.length) html += sec('background', 'Background tasks', running ? `${running} running` : bg.length, bg.map((b) => `<a class="bgRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="bgLabel">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(b.status === 'running' ? 'running' : b.status)}</span></a>`).join(''));
+  html += sec('env', 'Environment', esc(e.pc || ''), [
+    kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
+    kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && e.effort[0].toUpperCase() + e.effort.slice(1)),
+    kv('Permissions', e.perm && (PERM_LABEL[e.perm] || { dontAsk: 'Read only', auto: 'Auto' }[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
+    kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
+  ].join(''));
+  const conn = det.connectors || [];
+  if (conn.length) html += sec('connectors', 'Connectors', `${conn.filter((x) => x.used).length || conn.length}`, conn.map((x) => `<div class="kv"><span>${esc(x.name)}</span><b class="muted">${x.used ? 'used here' : ''}</b></div>`).join(''));
+  const outs = det.outputs || [];
+  if (outs.length) {
+    const num = (a, d) => `<span class="add">+${a}</span><span class="del">−${d}</span>`;
+    html += sec('outputs', 'Outputs', outs.length, `<div class="filesCard">${outs.map((f, n) => `<div class="fcFile ${n >= 12 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('')}${outs.length > 12 ? `<button class="fcMore">Show ${outs.length - 12} more</button>` : ''}</div>`);
+  }
+  const prs = det.prs || [];
+  if (prs.length) html += sec('prs', 'Pull requests', prs.length, prs.map((p) => `<a class="kv link" href="${esc(p.url)}" target="_blank" rel="noopener"><span>${esc(p.repo)}#${esc(p.n)}</span><b class="pr ${esc((p.state || '').toLowerCase())}">${esc((p.state || '').toLowerCase())}</b></a>`).join(''));
+  const kids = c.desktop_id ? state.chats.filter((x) => x.parent_desktop_id === c.desktop_id && x.session_id !== c.session_id) : [];
+  if (kids.length) html += sec('linked', 'Linked chats', kids.length, kids.map((k) => `<a class="kv link" href="#/chat/${k.session_id}"><span>${esc(k.title)}</span><b class="muted">${k.archived ? 'archived' : esc(fmtShort(lastAt(k)))}</b></a>`).join(''));
+  const subs = det.subagents || [];
+  if (subs.length) html += sec('subagents', 'Subagents', subs.length, subs.map((a) => `<a class="kv link" href="#/chat/${c.session_id}/sub/${esc(a.id)}"><span>${esc(a.description || a.id)}</span><b class="muted">${a.entries}</b></a>`).join(''));
+  // Keep open file diffs open across refreshes.
+  const openRows = new Set([...box.querySelectorAll('.fcRow.open')].map((r) => r.title));
+  const y = box.scrollTop;
+  box.innerHTML = html;
+  box.scrollTop = y;
+  box.querySelectorAll('.fcRow').forEach((r) => { if (openRows.has(r.title)) openFileDiff(r, true); });
+}
+$('#details').addEventListener('toggle', (e) => {
+  const d = e.target.closest?.('.sideSec');
+  if (!d) return;
+  if (d.open) state.openSecs.add(d.dataset.sec); else state.openSecs.delete(d.dataset.sec);
+  ls.set('openSecs', [...state.openSecs]);
+}, true);
+
+// ---------------- new chat ----------------
+// A new Claude Code session on a PC, in a folder you pick. It shows up in ChatLens
+// (and in `claude --resume` there); the desktop app only lists chats it started.
+function chatFolders() {
+  const seen = new Map();
+  for (const c of [...state.chats].sort((a, b) => lastAt(b).localeCompare(lastAt(a)))) {
+    const f = c.folder || c.cwd;
+    if (!f || /scratch-workspaces|[\\/]\.claude[\\/]/i.test(f)) continue;
+    const k = (c.pc || '') + '|' + f.toLowerCase();
+    if (!seen.has(k)) seen.set(k, { path: f, pc: c.pc || '', pc_name: c.pc_name });
+  }
+  return [...seen.values()].slice(0, 40);
+}
+function showNewChat() {
+  if (state.pending && !state.pending.done) { replyNotice('A reply from ChatLens is still running. Wait for it to finish first.'); history.back(); return; }
+  if (mqPhone.matches) document.body.dataset.view = 'chat';
+  document.body.classList.remove('claude-open');
+  clearTimeout(tailTimer);
+  state.chat = null;
+  state.newChat = {};
+  document.body.classList.add('new-chat');
+  $('#empty').classList.add('hidden');
+  $('#chatHeader').classList.add('hidden');
+  const folders = chatFolders();
+  const last = ls.get('newChatFolder', '');
+  const multi = state.pcs?.length > 1;
+  $('#transcript').innerHTML = `<div class="newChat">
+      <h1>New chat</h1>
+      <p class="muted">Starts a new Claude Code session on ${esc(multi ? 'the PC' : (state.pcName || 'your PC'))} in this folder.</p>
+      <label class="ncRow"><span>Folder</span><select id="ncFolder">${folders.map((f) => { const v = JSON.stringify([f.pc, f.path]); return `<option value="${esc(v)}" ${v === last ? 'selected' : ''}>${esc(baseName(f.path))}  —  ${esc(f.path)}${multi && f.pc_name ? ` (${esc(f.pc_name)})` : ''}</option>`; }).join('')}<option value="other">Other folder…</option></select></label>
+      <input id="ncOther" class="${folders.length ? 'hidden' : ''}" placeholder="Full path of the folder on the PC" spellcheck="false" autocapitalize="off">
+    </div>`;
+  if (!folders.length) $('#ncFolder').value = 'other';
+  $('#ncFolder').onchange = () => $('#ncOther').classList.toggle('hidden', $('#ncFolder').value !== 'other');
+  $('#replyBar').classList.remove('hidden', 'blocked');
+  $('#replyBar').classList.add('newMode');
+  $('#reply').disabled = false; $('#replyBar .send').disabled = false;
+  $('#reply').placeholder = 'What should Claude work on?';
+  $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
+  $('#asMeWrap').classList.add('hidden');
+  $('#tabChat').disabled = false;
+  setReplyBusy(false);
+  $('#reply').placeholder = 'What should Claude work on?';
+  applyChatSettings();
+  renderList();
+  renderDetails();
+  if (!coarse) $('#reply').focus();
+}
+function leaveNewChat() {
+  state.newChat = null;
+  document.body.classList.remove('new-chat');
+  $('#replyBar').classList.remove('newMode');
+  setReplyMode(state.replyMode);
+}
+$('#btnNewChat').addEventListener('click', (e) => { if (location.hash === '#/new') { e.preventDefault(); showNewChat(); } });
+async function startNewChat(text) {
+  if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
+  if (!text && !readyFiles('reply').length) return;
+  const sel = $('#ncFolder');
+  let pc = '', cwd = '';
+  if (sel.value === 'other') cwd = $('#ncOther').value.trim(); else [pc, cwd] = JSON.parse(sel.value);
+  if (!cwd) return replyNotice('Type the full path of a folder on the PC.');
+  let conv;
+  try { conv = await api('/api/new-chat', { method: 'POST', body: JSON.stringify({ cwd, pc: pc || null }) }); } catch (err) { return replyNotice(esc(err.message)); }
+  if (sel.value !== 'other') ls.set('newChatFolder', sel.value);
+  const sid = conv.sessionId;
+  const opts = state.chatOpts.get('__new');
+  if (opts) state.chatOpts.set(sid, opts);
+  leaveNewChat();
+  const now = new Date().toISOString();
+  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: text.split('\n')[0].slice(0, 80) || 'New chat', cwd, project: '', created: now, updated: now, entries: [], subagents: [], earlier: [], settings: {} };
+  if (state.replyMode !== 'continue') setReplyMode('continue');
+  location.hash = `#/chat/${sid}`; // openChat sees it's already open
+  renderHeader();
+  $('#transcript').innerHTML = '';
+  state.first = state.rendered = 0;
+  return sendInline(conv, sid, text, {});
 }

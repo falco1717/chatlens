@@ -66,6 +66,9 @@ function loginSource() {
 }
 
 const forkIds = () => new Set(conversations.filter((c) => c.mode === 'fork').map((c) => c.sdkSessionId));
+// Chats started from ChatLens's "New chat" (new Claude Code sessions on a PC).
+const startedIds = () => new Set(conversations.filter((c) => c.mode === 'pc' && c.startedHere).map((c) => c.sessionId));
+let lastFastRefresh = 0;
 
 // ---------- turns ----------
 // Every Claude turn runs independently of any HTTP connection and keeps an
@@ -142,8 +145,76 @@ function viewEntry(m) {
     e.text = clip(m.text, 400); e.more = m.text.length > 400 || undefined; e.isError = m.isError || undefined; e.toolUseId = m.toolUseId || undefined;
   } else if (m.role === 'user') {
     e.text = m.meta ? clip(m.text, 2000) : m.search; e.meta = m.meta || undefined; e.from = m.from || undefined;
+    if (m.img) e.imgs = m.img.types.length;
   } else e.text = m.text;
   return e;
+}
+
+// A picture attached to a message, read straight from the transcript line that holds it.
+async function sendImage(res, sid, i, k) {
+  const s = index.get(sid);
+  const e = s?.messages[i];
+  if (!e?.img || !s.file) { res.writeHead(404); return res.end(); }
+  try {
+    const fh = await fsp.open(s.file, 'r');
+    const buf = Buffer.alloc(e.img.len);
+    try { await fh.read(buf, 0, e.img.len, e.img.at); } finally { await fh.close(); }
+    const o = JSON.parse(buf.toString('utf8'));
+    const b = (Array.isArray(o.message?.content) ? o.message.content : []).filter((x) => x.type === 'image')[k];
+    if (!b?.source?.data) throw new Error('no image');
+    const type = /^image\/(png|jpeg|gif|webp)$/.test(b.source.media_type) ? b.source.media_type : 'application/octet-stream';
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=604800, immutable', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(Buffer.from(b.source.data, 'base64'));
+  } catch { res.writeHead(404); return res.end(); }
+}
+
+// What the desktop app's side panel shows for a chat: environment, background
+// tasks, files it changed, connectors and pull requests.
+const INTERNAL_MCP = /^(ccd_|chats$|visualize$)/;
+function chatDetails(s) {
+  const d = s.desktop || {};
+  const results = new Map();
+  for (const m of s.messages) if (m.role === 'tool') results.set(m.toolUseId, m);
+  const bg = [], files = new Map(), used = new Set();
+  const recent = Date.now() - Date.parse(s.updated || 0) < 6 * 3600e3;
+  for (const m of s.messages) {
+    if (m.role !== 'assistant') continue;
+    m.tools.forEach((t, k) => {
+      const mm = /^mcp__(.+?)__/.exec(t.name);
+      if (mm && !INTERNAL_MCP.test(mm[1])) used.add(mm[1]);
+      if (t.bg) {
+        const r = results.get(t.id);
+        bg.push({ id: t.id, kind: /^(Agent|Task)$/.test(t.name) ? 'agent' : 'command', label: t.desc || t.name, ts: m.ts, i: m.i,
+          status: s.bgDone?.[t.id] || (r?.isError ? 'failed' : recent ? 'running' : 'ended') });
+      }
+      if (t.stat && !/[\\/]\.claude[\\/]/.test(t.stat.file)) {
+        const f = files.get(t.stat.file) || { file: t.stat.file, add: 0, del: 0, refs: [], ts: null };
+        f.add += t.stat.add || 0; f.del += t.stat.del || 0; f.ts = m.ts;
+        f.refs.push({ sid: s.id, i: m.i, k, name: t.name });
+        if (f.refs.length > 30) f.refs.shift();
+        files.set(t.stat.file, f);
+      }
+    });
+  }
+  const conn = new Map((d.connectors || []).map((c) => [c.id, { name: c.name, used: false }]));
+  for (const u of used) {
+    const c = conn.get(u);
+    if (c) c.used = true;
+    else if (!/^[0-9a-f]{8}-/.test(u)) conn.set(u, { name: u.replace(/[_-]+/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()), used: true });
+  }
+  return {
+    env: {
+      pc: pcNameOf(s.pc || 'default'), folder: d.folder || s.cwd, cwd: s.cwd,
+      branch: s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : null, branches: d.branches || [],
+      version: s.version || null, model: d.model || s.model || null, effort: d.effort || null, perm: d.perm || s.permissionMode || null,
+      cost: s.costUSD ?? null, created: s.created, updated: s.updated, desktop: !!d.desktopId,
+    },
+    background: bg.reverse().slice(0, 40),
+    outputs: [...files.values()].sort((a, b) => (b.ts || '').localeCompare(a.ts || '')).slice(0, 150),
+    connectors: [...conn.values()].sort((a, b) => (b.used - a.used) || a.name.localeCompare(b.name)),
+    prs: d.prs || [],
+    subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })).reverse(),
+  };
 }
 
 // ---------- routes ----------
@@ -166,6 +237,11 @@ async function handle(req, res) {
     const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
     return pcs.handleAgent(req, res, url, { publicUrl: `${proto}://${req.headers.host}` });
   }
+  let im;
+  if (req.method === 'GET' && (im = p.match(/^\/img\/([\w-]+)\/(\d+)\/(\d+)$/))) {
+    if (req.headers['sec-fetch-site'] && !/^(same-origin|none)$/.test(req.headers['sec-fetch-site'])) { res.writeHead(403); return res.end(); }
+    return sendImage(res, im[1], Number(im[2]), Number(im[3]));
+  }
   if (!p.startsWith('/api/')) { res.writeHead(404); return res.end('Not found'); }
   // CSRF guard: a custom header forces a CORS preflight, which we never grant.
   if (req.headers['x-chatlens'] !== '1') return json(res, 403, { error: 'missing X-ChatLens header' });
@@ -181,11 +257,12 @@ async function handle(req, res) {
   if (p === '/api/chats') {
     await index.ensureFresh();
     const r = index.list({ query: url.searchParams.get('q') || undefined, project: url.searchParams.get('project') || undefined, pc: url.searchParams.get('pc') || undefined, limit: 5000 });
-    const forks = forkIds();
+    const forks = forkIds(), started = startedIds();
     const live = await liveSessions();
     const liveBy = new Map(live.sessions.map((x) => [x.sessionId, x]));
     r.items.forEach((x) => {
       if (forks.has(x.session_id)) x.chatlens_fork = true;
+      if (started.has(x.session_id)) x.started_here = true;
       if (pcs) x.pc_name = pcNameOf(x.pc);
       const l = liveBy.get(x.session_id);
       if (l) x.live = { status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop' };
@@ -261,11 +338,17 @@ async function handle(req, res) {
     return json(res, 200, {
       session_id: s.id, title: s.title, project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
+      settings: { model: s.desktop?.model || s.model || null, effort: s.desktop?.effort || null, perm: s.desktop?.perm || s.permissionMode || null },
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
       entries: (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry),
     });
+  }
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/details$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'not found' });
+    return json(res, 200, chatDetails(s));
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/entry\/(\d+)$/))) {
     const s = index.get(m[1]);
@@ -298,7 +381,10 @@ async function handle(req, res) {
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/tail$/))) {
     await index.refreshSession(m[1]);
     const s = index.get(m[1]);
-    if (!s) return json(res, 404, { error: 'not found' });
+    if (!s) {
+      if (startedIds().has(m[1]) && Date.now() - lastFastRefresh > 3000) { lastFastRefresh = Date.now(); index.ensureFresh(true).catch(() => {}); }
+      return json(res, 404, { error: 'not found' });
+    }
     const from = Math.max(0, Number(url.searchParams.get('from')) || 0);
     // Resend the last couple of entries: a streamed reply grows in place.
     const start = Math.max(0, Math.min(from, s.messages.length) - 2);
@@ -318,6 +404,17 @@ async function handle(req, res) {
       c = { id: crypto.randomUUID(), title: `⇢ ${s.title}`, mode: 'pc', sessionId: s.id, sourceId: s.id, cwd: s.cwd, pc: s.pc || null, created: now, updated: now, messages: [] };
       conversations.push(c); save();
     }
+    return json(res, 200, c);
+  }
+  if (p === '/api/new-chat' && req.method === 'POST') {
+    const body = await readBody(req);
+    const cwd = String(body.cwd || '').trim();
+    if (!/^([A-Za-z]:[\\/]|\/)/.test(cwd) || cwd.length > 400) return json(res, 400, { error: 'Pick a folder (a full path) for the new chat.' });
+    const pc = body.pc && pcs ? String(body.pc) : null;
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const c = { id: crypto.randomUUID(), title: 'New chat', mode: 'pc', sessionId: id, sourceId: id, cwd, pc, newSession: true, startedHere: true, created: now, updated: now, messages: [] };
+    conversations.push(c); save();
     return json(res, 200, c);
   }
   if (p === '/api/fork' && req.method === 'POST') {
@@ -379,7 +476,9 @@ async function ask(req, res) {
   const abort = t.abort;
   // The turn runs on its own; this request is just the first viewer.
   attach(req, res, t, 0);
-  const fullTools = body.full_tools === true;
+  const fullTools = body.full_tools === true || body.permission === 'bypassPermissions';
+  const permission = /^(bypassPermissions|acceptEdits|plan|default)$/.test(body.permission || '') ? body.permission : undefined;
+  if (c.newSession && c.title === 'New chat') c.title = '⇢ ' + prompt.slice(0, 70);
   c.messages.push({ role: 'user', text: prompt, ts: now, focusId: body.focus_id || undefined, fullTools: fullTools || undefined,
     attachments: files.length ? files.map(({ id, name, type, size }) => ({ id, name, type, size })) : undefined });
   // Attachments for the PC travel inside the job (hosted) or are already on this disk (local).
@@ -424,7 +523,7 @@ async function ask(req, res) {
       }, c.sessionId);
       let relay = null;
       const { code, stderr, relayed } = await runOnPc(
-        { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools },
+        { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true },
         { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else handle(o); }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
@@ -435,6 +534,8 @@ async function ask(req, res) {
         return;
       }
       handle.finish();
+      // Once the new session exists, later replies resume it.
+      if (c.newSession && (handle.hasResult() || index.get(c.sessionId))) c.newSession = false;
       if (abort.signal.aborted) throw new Error('Stopped.');
       if (!handle.hasResult()) {
         const why = (stderr || '').trim().split('\n').slice(-3).join(' ').slice(0, 400);
