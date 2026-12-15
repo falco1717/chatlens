@@ -88,12 +88,17 @@ function desktopListHTML(items, activeId) {
     if (parent && parent !== c) { if (!kids.has(parent.session_id)) kids.set(parent.session_id, []); kids.get(parent.session_id).push(c); }
     else tops.push(c);
   }
-  const groups = new Map();
+  // Like the app: starred chats, then the folders you made in its sidebar (e.g. "HomeLab")
+  // in the app's order, then everything else by working folder.
+  const groups = new Map(), rank = new Map();
+  const sessOrder = items.find((c) => c.sessions_order != null)?.sessions_order ?? 1e6;
   for (const c of tops.sort((a, b) => lastAt(b).localeCompare(lastAt(a)))) {
-    const g = state.pcs?.length > 1 && c.pc_name ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c);
-    if (!groups.has(g)) groups.set(g, []);
+    const multi = state.pcs?.length > 1 && c.pc_name;
+    const g = c.pinned ? 'Pinned' : c.group ? c.group : (multi ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c));
+    if (!groups.has(g)) { groups.set(g, []); rank.set(g, c.pinned ? -1e9 : c.group ? (c.group_order ?? 0) : sessOrder); }
     groups.get(g).push(c);
   }
+  const ordered = [...groups.keys()].map((g, i) => [g, i]).sort((x, y) => (rank.get(x[0]) - rank.get(y[0])) || (x[1] - y[1])).map(([g]) => g);
   state.openKids ||= new Set();
   let n = 0;
   // Like the app's sidebar: title, a › to show forks, the pull-request count, and a spinner while it works.
@@ -108,7 +113,8 @@ function desktopListHTML(items, activeId) {
   };
   state.closedFolders ||= new Set(JSON.parse(localStorage.getItem('closedFolders') || '[]'));
   let html = '';
-  for (const [g, cs] of groups) {
+  for (const g of ordered) {
+    const cs = groups.get(g);
     const closed = state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
     html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}">${esc(g)}<svg><use href="#i-down"/></svg></button>` + (closed ? '' : cs.map((c) => row(c, false)).join(''));
   }
