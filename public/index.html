@@ -88,7 +88,6 @@
             <div id="chatMeta" class="meta"></div>
           </div>
           <div class="actions">
-            <button id="btnFork" title="Fork this chat and continue it with its full original context"><svg><use href="#i-fork"/></svg><span>Continue chat</span></button>
             <button class="icon openClaude notDesktop" aria-label="Open side panel" title="Details and assistant"><svg><use href="#i-panel"/></svg></button>
             <button id="btnTools" class="icon onlyPhone" aria-label="View options" aria-expanded="false"><svg><use href="#i-more"/></svg></button>
           </div>
@@ -107,15 +106,9 @@
       <div id="transcript"></div>
       <button id="jumpEnd" class="fab hidden" aria-label="Jump to latest"><svg><use href="#i-down"/></svg></button>
       <form id="replyBar" class="composer hidden" autocomplete="off">
-        <div class="replyHead">
-          <div class="replyModes" role="group" aria-label="What the reply does">
-            <button type="button" data-mode="continue" class="on">Continue chat</button>
-            <button type="button" data-mode="ask">Ask about it</button>
-          </div>
-          <label class="pill asMe hidden" id="asMeWrap" title="Counts as your own message, so approvals work. The desktop window shows it after you reopen the chat there."><input type="checkbox" id="asMe"> Send as me</label>
-        </div>
         <div id="replyNotice" class="notice hidden"></div>
         <div id="deskRefresh" class="notice hidden"></div>
+        <button type="button" id="replySuggest" class="suggestChip hidden"></button>
         <div class="composerBox desk">
           <div class="files" id="replyFiles"></div>
           <textarea id="reply" rows="1" enterkeyhint="send" placeholder="Ask Claude about this chat…"></textarea>
@@ -128,14 +121,16 @@
         </div>
         <div class="cbMeta">
           <span id="replyEnv" class="envChip"></span>
+          <label class="asMe hidden" id="asMeWrap" title="On: counts as your own message, so approvals work; the desktop window shows it after it reloads. Off: relayed into the open window live, but it can't approve anything."><input type="checkbox" id="asMe"> Send as me</label>
           <span class="fill"></span>
           <select id="replyModel" class="ghost" aria-label="Model"></select>
           <select id="replyEffort" class="ghost" aria-label="Effort">
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high" selected>High</option>
-            <option value="xhigh">X-high</option>
+            <option value="xhigh">Extra</option>
             <option value="max">Max</option>
+            <option value="ultracode" title="Max effort, and Claude may run the turn as a multi-agent workflow (adds the ultracode keyword to your message)">Ultracode</option>
           </select>
           <select id="replyPerm" class="ghost perm" aria-label="Permissions" title="What Claude may do without asking. ChatLens can't answer permission prompts, so 'Ask permissions' means read-only here.">
             <option value="bypassPermissions">Bypass permissions</option>
@@ -170,7 +165,7 @@
           <option value="low">Low effort</option>
           <option value="medium">Medium</option>
           <option value="high" selected>High</option>
-          <option value="xhigh">X-high</option>
+          <option value="xhigh">Extra</option>
           <option value="max">Max</option>
         </select>
         <label class="pill fullTools" title="Shell, file edits, web and subagents, run without asking. Off = read-only."><input type="checkbox" id="fullTools"> Full tools</label>

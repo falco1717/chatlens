@@ -576,3 +576,15 @@ a.kv.link:hover { background: var(--panel2); }
 #claude .panelHead { padding-top: 6px; }
 .dRefresh { margin-top: 8px; align-self: flex-start; font-size: 12.5px; min-height: 30px; padding: 4px 12px; }
 #deskRefresh { max-width: 760px; margin: 0 auto 6px; }
+/* Send as me sits on the settings line under the box; predicted reply chip (phones) */
+.cbMeta .asMe { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.cbMeta .asMe.hidden { display: none; }
+.cbMeta .asMe:has(input:checked) { color: var(--text); }
+.cbMeta .asMe input { margin: 0; accent-color: var(--accent); }
+.suggestChip { display: block; max-width: 760px; margin: 0 auto 6px; width: 100%; text-align: left; justify-content: flex-start; background: var(--panel2); border: 1px dashed var(--border); border-radius: 12px; padding: 7px 12px; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggestChip.hidden { display: none; }
+/* closable notices above the reply box */
+.notice.closable { position: relative; padding-right: 38px; }
+.noticeX { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; min-height: 26px; padding: 0; border-radius: 8px; background: transparent; border: 0; color: var(--muted); }
+.noticeX:hover { background: var(--panel2); color: var(--text); }
+.noticeX svg { width: 13px; height: 13px; }

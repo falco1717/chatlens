@@ -7,8 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ChatIndex } from './lib/indexer.mjs';
-import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, MODELS } from './lib/agent.mjs';
+import { ChatIndex, renderForModel } from './lib/indexer.mjs';
+import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, MODELS } from './lib/agent.mjs';
 import { runOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
@@ -69,6 +69,24 @@ const forkIds = () => new Set(conversations.filter((c) => c.mode === 'fork').map
 // Chats started from ChatLens's "New chat" (new Claude Code sessions on a PC).
 const startedIds = () => new Set(conversations.filter((c) => c.mode === 'pc' && c.startedHere).map((c) => c.sessionId));
 let lastFastRefresh = 0;
+
+// Predicted replies for the reply box, one per chat ending (keyed by its last entry), made with Haiku.
+const suggestions = new Map(); // key -> Promise<string|null>
+function suggestionFor(s) {
+  const msgs = s.messages;
+  let k = msgs.length - 1;
+  while (k >= 0 && (msgs[k].role === 'tool' || (msgs[k].role === 'user' && msgs[k].meta))) k--;
+  const last = msgs[k];
+  if (!last || last.role !== 'assistant' || !last.text) return Promise.resolve(null);
+  const key = s.id + ':' + last.i;
+  if (!suggestions.has(key)) {
+    const transcript = renderForModel(s, { start: Math.max(0, k - 30), count: 31, includeTools: false, maxChars: 2500 }).slice(-9000);
+    suggestions.set(key, suggestReply({ transcript, authToken: savedToken(), workspace: WORKSPACE })
+      .catch((e) => { console.error('suggestion failed:', e.message); suggestions.delete(key); return null; }));
+    if (suggestions.size > 300) suggestions.delete(suggestions.keys().next().value);
+  }
+  return suggestions.get(key);
+}
 
 // Restarting the desktop app on a PC so its open chats re-read their transcripts
 // (it doesn't notice turns ChatLens added). One at a time per PC; the page polls the state.
@@ -365,6 +383,14 @@ async function handle(req, res) {
       earlier: sub ? [] : index.earlierParts(s.id),
       entries: (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry),
     });
+  }
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/suggest$/))) {
+    await index.refreshSession(m[1]);
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'not found' });
+    const live = (await liveSessions()).sessions.find((x) => x.sessionId === s.id);
+    if (live?.status === 'busy') return json(res, 200, { suggestion: null, busy: true });
+    return json(res, 200, { suggestion: await suggestionFor(s) });
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/details$/))) {
     const s = index.get(m[1]);
