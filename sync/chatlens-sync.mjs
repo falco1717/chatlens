@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
-import { refreshDesktopApp } from '../lib/desktop.mjs';
+import { refreshDesktopApp, desktopSidebar } from '../lib/desktop.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -147,6 +147,9 @@ async function desktopIndex() {
     }
   };
   await walk(CFG.desktop, 0);
+  // the app's own sidebar folders (e.g. "HomeLab") and starred chats
+  const place = desktopSidebar(path.dirname(CFG.desktop));
+  for (const m of Object.values(map)) Object.assign(m, place(m.desktopId));
   return Buffer.from(JSON.stringify(map));
 }
 
