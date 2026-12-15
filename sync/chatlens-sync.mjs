@@ -147,7 +147,7 @@ async function desktopIndex() {
     }
   };
   await walk(CFG.desktop, 0);
-  // the app's own sidebar folders (e.g. "HomeLab") and starred chats
+  // the app's own sidebar folders (e.g. "Work") and starred chats
   const place = desktopSidebar(path.dirname(CFG.desktop));
   for (const m of Object.values(map)) Object.assign(m, place(m.desktopId));
   return Buffer.from(JSON.stringify(map));

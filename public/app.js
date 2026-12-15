@@ -88,7 +88,7 @@ function desktopListHTML(items, activeId) {
     if (parent && parent !== c) { if (!kids.has(parent.session_id)) kids.set(parent.session_id, []); kids.get(parent.session_id).push(c); }
     else tops.push(c);
   }
-  // Like the app: starred chats, then the folders you made in its sidebar (e.g. "HomeLab")
+  // Like the app: starred chats, then the folders you made in its sidebar (e.g. "Work")
   // in the app's order, then everything else by working folder.
   const groups = new Map(), rank = new Map();
   const sessOrder = items.find((c) => c.sessions_order != null)?.sessions_order ?? 1e6;
