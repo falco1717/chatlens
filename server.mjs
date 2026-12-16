@@ -39,6 +39,21 @@ const index = new ChatIndex({ excludeProjectDirs: [encodeProject(WORKSPACE)], ro
 const mcp = buildChatTools(index);
 index.ensureFresh(true).then(() => console.log(`indexed ${index.sessions().length} chats`));
 
+// ---------- ChatLens's own reply settings, per chat ----------
+// Model, effort and permissions chosen in ChatLens's reply box. Kept apart from the
+// desktop app's: a chat's mode there (auto, ask, ...) never sets ChatLens's, and a mode
+// picked here is passed to that one turn only. New chats here start in Bypass permissions.
+const PREFS_FILE = path.join(DATA, 'chat-settings.json');
+const PERMS = /^(bypassPermissions|auto|acceptEdits|plan|default)$/;
+const EFFORTS = /^(low|medium|high|xhigh|max|ultracode)$/;
+let chatPrefs = {};
+try { chatPrefs = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) || {}; } catch { chatPrefs = {}; }
+function savePrefs() {
+  const tmp = PREFS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(chatPrefs, null, 1));
+  fs.renameSync(tmp, PREFS_FILE);
+}
+
 // ---------- conversation store ----------
 let conversations = [];
 try { conversations = JSON.parse(fs.readFileSync(CONV_FILE, 'utf8')); } catch { conversations = []; }
@@ -377,12 +392,23 @@ async function handle(req, res) {
     return json(res, 200, {
       session_id: s.id, title: s.title, project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
-      settings: { model: s.desktop?.model || s.model || null, effort: s.desktop?.effort || null, perm: s.desktop?.perm || s.permissionMode || null },
+      // ChatLens's own choice for this chat; model and effort start from the desktop app's, permissions never do.
+      settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions' },
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
       entries: (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry),
     });
+  }
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/settings$/)) && req.method === 'PUT') {
+    const b = await readBody(req);
+    const cur = { ...(chatPrefs[m[1]] || {}) };
+    if (typeof b.model === 'string' && /^[\w.\-[\]]{1,80}$/.test(b.model)) cur.model = b.model;
+    if (EFFORTS.test(b.effort || '')) cur.effort = b.effort;
+    if (PERMS.test(b.perm || '')) cur.perm = b.perm;
+    chatPrefs[m[1]] = cur;
+    savePrefs();
+    return json(res, 200, cur);
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/suggest$/))) {
     await index.refreshSession(m[1]);
@@ -538,7 +564,7 @@ async function ask(req, res) {
   // The turn runs on its own; this request is just the first viewer.
   attach(req, res, t, 0);
   const fullTools = body.full_tools === true || body.permission === 'bypassPermissions';
-  const permission = /^(bypassPermissions|acceptEdits|plan|default)$/.test(body.permission || '') ? body.permission : undefined;
+  const permission = PERMS.test(body.permission || '') ? body.permission : undefined;
   if (c.newSession && c.title === 'New chat') c.title = '⇢ ' + prompt.slice(0, 70);
   c.messages.push({ role: 'user', text: prompt, ts: now, focusId: body.focus_id || undefined, fullTools: fullTools || undefined,
     attachments: files.length ? files.map(({ id, name, type, size }) => ({ id, name, type, size })) : undefined });
