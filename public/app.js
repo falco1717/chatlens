@@ -1885,7 +1885,7 @@ async function resumeInline(sessionId) {
 // ---------------- reply box: model, effort and permissions, like the desktop app ----------------
 // Each chat opens with its own settings from the desktop app; changes stick per chat for this visit.
 state.chatOpts = new Map();
-const PERM_LABEL = { bypassPermissions: 'Bypass permissions', acceptEdits: 'Accept edits', plan: 'Plan mode', default: 'Ask permissions' };
+const PERM_LABEL = { bypassPermissions: 'Bypass permissions', auto: 'Auto', acceptEdits: 'Accept edits', plan: 'Plan mode', default: 'Read only' };
 const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+)(?:-\d{8})?$/, ' $1.$2').replace(/^\w/, (x) => x.toUpperCase());
 function setSel(sel, v, label) {
   if (v == null || v === '') return;
@@ -1899,8 +1899,9 @@ function applyChatSettings() {
   const st = (!state.newChat && state.chat?.settings) || {};
   if ($('#replyModel').options.length) setSel($('#replyModel'), o.model || st.model || ls.get('model', 'claude-opus-5-5'), modelLabel(o.model || st.model || ''));
   setSel($('#replyEffort'), o.effort || st.effort || ls.get('effort', 'high'));
+  // ChatLens's own setting for this chat (the server keeps it); never the desktop app's mode.
   let perm = o.perm || st.perm || 'bypassPermissions';
-  if (!PERM_LABEL[perm]) perm = perm === 'auto' ? 'acceptEdits' : 'default';
+  if (!PERM_LABEL[perm]) perm = 'bypassPermissions';
   setSel($('#replyPerm'), perm);
   $('#replyPerm').classList.toggle('danger', perm === 'bypassPermissions');
   const li = state.chat && state.byId?.get(state.chat.session_id);
@@ -1911,6 +1912,7 @@ for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) {
   $(id).addEventListener('change', () => {
     const key = optsKey();
     if (key) state.chatOpts.set(key, { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value });
+    if (key && key !== '__new') saveChatSettings(key);
     $('#replyPerm').classList.toggle('danger', $('#replyPerm').value === 'bypassPermissions');
   });
 }
@@ -2012,7 +2014,7 @@ function renderDetails() {
   html += sec('env', 'Environment', esc(e.pc || ''), [
     kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
     kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
-    kv('Permissions', e.perm && (PERM_LABEL[e.perm] || { dontAsk: 'Read only', auto: 'Auto' }[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
+    kv(e.desktop ? 'Permissions (desktop app)' : 'Permissions', e.perm && ({ default: 'Ask permissions', dontAsk: 'Read only' }[e.perm] || PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
     kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
   ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
   const conn = det.connectors || [];
@@ -2110,6 +2112,7 @@ async function startNewChat(text) {
   const sid = conv.sessionId;
   const opts = state.chatOpts.get('__new');
   if (opts) state.chatOpts.set(sid, opts);
+  saveChatSettings(sid);
   leaveNewChat();
   const now = new Date().toISOString();
   state.chat = { _key: sid + '|', _new: true, session_id: sid, title: text.split('\n')[0].slice(0, 80) || 'New chat', cwd, project: '', created: now, updated: now, entries: [], subagents: [], earlier: [], settings: {} };
@@ -2228,3 +2231,11 @@ function focusAssistantOnChat() {
   setFocus(state.chat.session_id);
 }
 document.querySelectorAll('.sideTabs [data-side="assistant"]').forEach((b) => b.addEventListener('click', focusAssistantOnChat));
+
+// Remember ChatLens's reply settings for a chat on the server, so every device agrees.
+function saveChatSettings(sid) {
+  const body = { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value };
+  api(`/api/chat/${sid}/settings`, { method: 'PUT', body: JSON.stringify(body) }).then(() => {
+    if (state.chat?.session_id === sid && state.chat.settings) Object.assign(state.chat.settings, body);
+  }).catch(() => {});
+}
