@@ -438,6 +438,13 @@ async function handle(req, res) {
   if (p === '/api/conversations' && req.method === 'GET') {
     return json(res, 200, conversations.map(({ messages, ...c }) => ({ ...c, count: messages.length, running: isRunning(c.id) })).sort((a, b) => b.updated.localeCompare(a.updated)));
   }
+  if ((m = p.match(/^\/api\/conversations\/([\w-]+)\/queue\/(\d+)$/)) && req.method === 'DELETE') {
+    const c = conversations.find((x) => x.id === m[1]);
+    if (!c?.queue?.[Number(m[2])]) return json(res, 404, { error: 'not queued' });
+    c.queue.splice(Number(m[2]), 1);
+    save();
+    return json(res, 200, { queue: c.queue.length });
+  }
   if ((m = p.match(/^\/api\/conversations\/([\w-]+)$/))) {
     const c = conversations.find((x) => x.id === m[1]);
     if (!c) return json(res, 404, { error: 'not found' });
@@ -472,8 +479,8 @@ async function handle(req, res) {
     if (!s) return json(res, 404, { error: 'chat not found' });
     // Idle in the desktop app is fine (the PC takes it over); busy is not.
     const live = (await liveSessions()).sessions.find((x) => x.sessionId === s.id);
-    if (live && live.status !== 'idle' && live.entrypoint !== 'claude-desktop') return json(res, 409, { error: 'busy', status: live.status, message: openMessage(live) });
     let c = conversations.find((x) => x.mode === 'pc' && x.sessionId === s.id);
+    if (blocksReply(live, c)) return json(res, 409, { error: 'busy', status: live.status, message: openMessage(live) });
     if (!c) {
       const now = new Date().toISOString();
       c = { id: crypto.randomUUID(), title: `⇢ ${s.title}`, mode: 'pc', sessionId: s.id, sourceId: s.id, cwd: s.cwd, pc: s.pc || null, created: now, updated: now, messages: [] };
@@ -563,9 +570,18 @@ async function ask(req, res) {
   }
   if (c.mode === 'pc') {
     const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
-    if (live && live.status !== 'idle' && live.entrypoint !== 'claude-desktop') return json(res, 409, { error: openMessage(live) });
+    if (blocksReply(live, c)) return json(res, 409, { error: openMessage(live) });
   }
   return startAsk(c, body, files, prompt, now, { req, res });
+}
+
+// Is Claude busy in this chat on the PC in a way that must wait? Not when the busy
+// process is what a finished ChatLens reply left behind (a background command):
+// the PC stops that leftover when the next message for the chat arrives.
+function blocksReply(live, c) {
+  if (!live || live.status === 'idle' || live.entrypoint === 'claude-desktop') return false;
+  const ours = c && c.mode === 'pc' && c.messages?.length && !isRunning(c.id) && live.entrypoint === 'sdk-cli';
+  return !ours;
 }
 
 // The next message queued in a chat, once its reply has ended.
@@ -573,7 +589,7 @@ async function startQueued(c, tries = 0) {
   if (!conversations.includes(c) || isRunning(c.id) || !c.queue?.length) return;
   if (c.mode === 'pc') {
     const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
-    if (live && live.status !== 'idle' && live.entrypoint !== 'claude-desktop') {
+    if (blocksReply(live, c)) {
       if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
       return;
     }
