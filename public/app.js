@@ -2326,3 +2326,42 @@ document.addEventListener('click', async (e) => {
   p.queued.splice(i, 1);
   drawPending();
 });
+
+// ---------------- plan usage ring (5-hour and weekly limits) ----------------
+// Like the desktop app: a ring under the box fills with the 5-hour window's use;
+// hover (or tap) for both windows and when they reset. The numbers are the latest
+// Claude Code reported, from any reply sent from here.
+function fmtReset(sec) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000), now = new Date();
+  const mins = Math.round((d - now) / 60000);
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (mins <= 0) return 'resets soon';
+  if (mins < 60) return `resets in ${mins} min (${time})`;
+  const sameDay = d.toDateString() === now.toDateString();
+  return `resets ${sameDay ? 'at ' + time : d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + time}`;
+}
+function renderUsage(u) {
+  const ring = $('#usageRing'), pop = $('#usagePop');
+  if (!u || (!u.five_hour && !u.seven_day)) { ring.classList.add('hidden'); return; }
+  state.usage = u;
+  const f = u.five_hour?.utilization ?? 0, w = u.seven_day?.utilization ?? 0;
+  const worst = Math.max(f, w);
+  const arc = ring.querySelector('.fillArc'), len = 2 * Math.PI * 7.5;
+  arc.style.strokeDasharray = `${(Math.min(1, f) * len).toFixed(2)} ${len.toFixed(2)}`;
+  ring.classList.remove('hidden');
+  ring.classList.toggle('warn', worst >= 0.75 && worst < 0.9);
+  ring.classList.toggle('crit', worst >= 0.9 || u.status === 'rejected');
+  const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+  const row = (label, x) => x ? `<div class="urow"><span>${label}</span><b>${pct(x.utilization)} used</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div><div class="ureset">${esc(fmtReset(x.resetsAt))}${x.status && x.status !== 'allowed' ? ' · ' + esc(x.status.replace(/_/g, ' ')) : ''}</div>` : '';
+  pop.innerHTML = row('5-hour limit', u.five_hour) + row('Weekly limit', u.seven_day) + `<div class="uat">As of ${esc(fmtShort(u.at))}, from the last reply</div>`;
+  ring.setAttribute('aria-label', `Plan usage: 5-hour ${pct(f)}, weekly ${pct(w)}`);
+  ring.title = '';
+}
+$('#usageRing').addEventListener('mouseenter', () => $('#usagePop').classList.remove('hidden'));
+$('#usageRing').addEventListener('mouseleave', () => $('#usagePop').classList.add('hidden'));
+$('#usageRing').addEventListener('click', (e) => { e.stopPropagation(); $('#usagePop').classList.toggle('hidden'); });
+document.addEventListener('click', (e) => { if (!e.target.closest('#usagePop, #usageRing')) $('#usagePop').classList.add('hidden'); });
+async function refreshUsage() { try { const s = await api('/api/status'); renderUsage(s.usage); } catch { /* offline */ } }
+setInterval(() => { if (document.visibilityState === 'visible') refreshUsage(); }, 60000);
+refreshUsage();

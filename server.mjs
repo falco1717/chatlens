@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ChatIndex, renderForModel } from './lib/indexer.mjs';
-import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, MODELS } from './lib/agent.mjs';
+import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
@@ -53,6 +53,20 @@ function savePrefs() {
   fs.writeFileSync(tmp, JSON.stringify(chatPrefs, null, 1));
   fs.renameSync(tmp, PREFS_FILE);
 }
+
+// ---------- plan usage (5-hour and weekly limits) ----------
+// The latest numbers Claude Code reported, from replies run on the PC or ChatLens's own Claude calls.
+const USAGE_FILE = path.join(DATA, 'usage.json');
+let usage = null;
+try { usage = JSON.parse(fs.readFileSync(USAGE_FILE, 'utf8')); } catch { usage = null; }
+function noteUsage(info) {
+  const w = info?.unifiedWindows;
+  if (!w || (!w.five_hour && !w.seven_day)) return;
+  const pick = (x) => (x ? { utilization: Number(x.utilization) || 0, resetsAt: Number(x.resetsAt) || null, status: x.status || null } : null);
+  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), status: info.status || null, at: new Date().toISOString() };
+  fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
+}
+onRateLimit(noteUsage);
 
 // ---------- conversation store ----------
 let conversations = [];
@@ -308,7 +322,7 @@ async function handle(req, res) {
     const pcList = pcs ? pcs.list().map(({ id, name, kind, lastSync }) => ({ id, name, kind, lastSync })) : [{ id: 'local', name: os.hostname(), kind: 'local' }];
     const newest = pcList.filter((x) => x.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync))[0];
     if (pcs && newest) sync = { at: newest.lastSync, from: newest.name };
-    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList });
+    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage });
   }
   if (p === '/api/chats') {
     await index.ensureFresh();
@@ -657,7 +671,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       let relay = null;
       const { code, stderr, relayed } = await runOnPc(
         { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined },
-        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else handle(o); }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.
