@@ -45,6 +45,14 @@ const state = {
   conv: null, convs: [], streaming: null,
   focusId: null,
 };
+// ---------------- one running reply per chat ----------------
+// state.pending is the open chat's reply from ChatLens; replies in other chats keep
+// running (and streaming) in state.pendings while you read or write elsewhere.
+state.pendings = new Map();
+Object.defineProperty(state, 'pending', {
+  get() { return state.pendings.get(state.chat?.session_id) || null; },
+  set(v) { if (v) state.pendings.set(v.sessionId, v); else if (state.chat) state.pendings.delete(state.chat.session_id); },
+});
 
 // ---------------- sidebar ----------------
 async function loadChats() {
@@ -900,10 +908,7 @@ $('#reply').addEventListener('keydown', (e) => {
 });
 $('#replyBar').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (state.pending && !state.pending.done) {
-    if (state.pending.sessionId === state.chat?.session_id) return stopPending();
-    return replyNotice('A reply from ChatLens is still running in another chat. Wait for it to finish first.');
-  }
+  if (state.pending && !state.pending.done) return stopPending(); // this chat's own reply is running: the button is Stop
   const text = $('#reply').value.trim();
   if (state.newChat) return startNewChat(text);
   if (!state.chat) return;
@@ -955,7 +960,8 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   const chat = state.chat;
   renderMore(chat.entries.length); // show everything up to now
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  state.pending = { sessionId, conv, text, reply, asMe, files, startTotal: chat.entries.length, status: `Sending to ${PC()}…`, done: false };
+  const p = { sessionId, conv, text, reply, asMe, files, startTotal: chat.entries.length, status: `Sending to ${PC()}…`, done: false };
+  state.pending = p;
   drawPending(true);
   setReplyBusy(true);
   let first;
@@ -968,13 +974,13 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
     reply.error = err.message;
-    return finishPending();
+    return finishPending(p);
   }
   follow(conv, reply, first, {
     inline: true,
-    status: (t) => { if (state.pending) { state.pending.status = t; drawPending(); } },
+    status: (t) => { p.status = t; drawPending(); },
     update: () => drawPending(),
-    finish: () => finishPending(),
+    finish: () => finishPending(p),
   });
 }
 
@@ -1017,21 +1023,21 @@ function drawPending(scroll) {
   });
 }
 
-function finishPending() {
-  const p = state.pending;
+function finishPending(p = state.pending) {
   if (!p) return;
   p.done = true;
   p.reply._live = false;
   p.reply.tools.forEach((t) => (t.done = true));
+  // Swap in the real entries once the chat's transcript has them (an error stays until the next send).
+  p.relayed = !p.reply.error && !!p.reply.relay?.ok;
+  p.waitUntil = p.reply.error ? Infinity : Date.now() + (p.relayed ? 10 * 60e3 : 20000);
+  if (p.relayed) p.status = p.reply.relay.status === 'busy' ? 'Waiting for Claude in the desktop app to finish what it is doing…' : 'Delivered. Waiting for Claude in the desktop app…';
+  if (p.sessionId !== state.chat?.session_id) return; // finished in another chat: it shows when you open that chat
   setReplyBusy(false);
   updateReplyState();
   drawPending();
-  if (p.reply.error) return; // keep the error on screen; the next send replaces it
-  if (p.asMe && state.chat?.desktop_id && state.chat.session_id === p.sessionId) afterAsMe();
-  // Swap in the real entries once the chat's transcript has them.
-  p.relayed = !!p.reply.relay?.ok;
-  p.waitUntil = Date.now() + (p.relayed ? 10 * 60e3 : 20000);
-  if (p.relayed) p.status = p.reply.relay.status === 'busy' ? 'Waiting for Claude in the desktop app to finish what it is doing…' : 'Delivered. Waiting for Claude in the desktop app…';
+  if (p.reply.error) return;
+  if (p.asMe && state.chat?.desktop_id) afterAsMe();
   scheduleTail(true);
 }
 // Called after each tail: has the real transcript caught up with the inline turn?
@@ -1412,7 +1418,7 @@ function checkBuild(build) {
   maybeReload();
 }
 function maybeReload() {
-  if (!state.reloadPending || state.streaming || (state.pending && !state.pending.done)) return;
+  if (!state.reloadPending || state.streaming || [...state.pendings.values()].some((x) => !x.done)) return;
   if ($('#prompt').value.trim() || $('#reply').value.trim()) return; // don't eat a half-typed message
   location.reload();
 }
@@ -1871,14 +1877,15 @@ async function resumeInline(sessionId) {
     state.rendered = startTotal;
   }
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  state.pending = { sessionId, conv, text, reply, files: lastUser?.attachments, startTotal, status: 'Still running…', done: false };
+  const p = { sessionId, conv, text, reply, files: lastUser?.attachments, startTotal, status: 'Still running…', done: false };
+  state.pending = p;
   setReplyBusy(true);
   drawPending(true);
   follow(conv, reply, null, {
     inline: true,
-    status: (t) => { if (state.pending) { state.pending.status = t; drawPending(); } },
+    status: (t) => { p.status = t; drawPending(); },
     update: () => drawPending(),
-    finish: () => finishPending(),
+    finish: () => finishPending(p),
   });
 }
 
@@ -2058,7 +2065,6 @@ function chatFolders() {
   return [...seen.values()].slice(0, 40);
 }
 function showNewChat() {
-  if (state.pending && !state.pending.done) { replyNotice('A reply from ChatLens is still running. Wait for it to finish first.'); history.back(); return; }
   if (mqPhone.matches) document.body.dataset.view = 'chat';
   document.body.classList.remove('claude-open');
   clearTimeout(tailTimer);
@@ -2239,3 +2245,4 @@ function saveChatSettings(sid) {
     if (state.chat?.session_id === sid && state.chat.settings) Object.assign(state.chat.settings, body);
   }).catch(() => {});
 }
+
