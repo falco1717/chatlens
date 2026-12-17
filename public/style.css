@@ -592,3 +592,24 @@ a.kv.link:hover { background: var(--panel2); }
 .entry.user.queued .who span { color: var(--muted); }
 .entry.user.queued .who { align-items: center; }
 .unqueue { font-size: 11px; margin-left: 6px; }
+
+/* plan usage ring under the reply box (5-hour and weekly limits) */
+.cbMeta { position: relative; }
+.usageRing { width: 26px; height: 26px; min-height: 26px; padding: 3px; margin-left: 2px; border: 0; background: transparent; border-radius: 50%; flex-shrink: 0; }
+.usageRing:hover { background: var(--panel2); }
+.usageRing.hidden { display: none; }
+.usageRing svg { width: 20px; height: 20px; transform: rotate(-90deg); display: block; }
+.usageRing circle { fill: none; stroke-width: 3; }
+.usageRing .track { stroke: var(--border); }
+.usageRing .fillArc { stroke: var(--muted); stroke-linecap: round; transition: stroke-dasharray .3s; }
+.usageRing.warn .fillArc { stroke: #c9901a; }
+.usageRing.crit .fillArc { stroke: var(--err); }
+.usagePop { position: absolute; right: 0; bottom: calc(100% + 6px); width: 240px; background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px; z-index: 20; font-size: 13px; color: var(--text); }
+.usagePop.hidden { display: none; }
+.usagePop .urow { display: flex; justify-content: space-between; margin-top: 6px; }
+.usagePop .urow:first-child { margin-top: 0; }
+.usagePop .urow span { color: var(--muted); }
+.usagePop .ubar { height: 5px; background: var(--panel2); border-radius: 3px; margin: 5px 0 3px; overflow: hidden; }
+.usagePop .ubar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.usagePop .ureset { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.usagePop .uat { font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
