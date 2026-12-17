@@ -908,8 +908,12 @@ $('#reply').addEventListener('keydown', (e) => {
 });
 $('#replyBar').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (state.pending && !state.pending.done) return stopPending(); // this chat's own reply is running: the button is Stop
   const text = $('#reply').value.trim();
+  if (state.pending && !state.pending.done) {
+    if (!text && !readyFiles('reply').length) return stopPending(); // empty box: the button is Stop
+    if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
+    return queueSend(state.pending, text);
+  }
   if (state.newChat) return startNewChat(text);
   if (!state.chat) return;
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
@@ -960,7 +964,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   const chat = state.chat;
   renderMore(chat.entries.length); // show everything up to now
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  const p = { sessionId, conv, text, reply, asMe, files, startTotal: chat.entries.length, status: `Sending to ${PC()}…`, done: false };
+  const p = { sessionId, conv, text, reply, asMe, files, startTotal: chat.entries.length, status: `Sending to ${PC()}…`, done: false, history: [], queued: [] };
   state.pending = p;
   drawPending(true);
   setReplyBusy(true);
@@ -990,13 +994,18 @@ function stopPending() {
 }
 
 function setReplyBusy(busy) {
-  const send = $('#replyBar .send');
-  send.classList.toggle('stop', busy);
-  send.innerHTML = `<svg><use href="#i-${busy ? 'stop' : 'send'}"/></svg>`;
-  send.setAttribute('aria-label', busy ? 'Stop' : 'Send');
-  $('#reply').disabled = busy;
   state.replyBusy = busy;
+  $('#reply').disabled = false; // you can type (and queue) while Claude works
+  updateSendButton();
   setReplyPlaceholder();
+}
+// While Claude works: an empty box makes the button Stop; with text it sends (queues) it.
+function updateSendButton() {
+  const send = $('#replyBar .send');
+  const stop = !!state.replyBusy && !$('#reply').value.trim() && !readyFiles('reply').length;
+  send.classList.toggle('stop', stop);
+  send.innerHTML = `<svg><use href="#i-${stop ? 'stop' : 'send'}"/></svg>`;
+  send.setAttribute('aria-label', stop ? 'Stop' : state.replyBusy ? 'Queue this message' : 'Send');
 }
 
 let pendingRaf = 0;
@@ -1013,12 +1022,17 @@ function drawPending(scroll) {
     if (!el) { el = document.createElement('div'); el.id = 'pendingTurn'; }
     t.appendChild(el); // always last
     const r = p.reply;
-    el.innerHTML = `
+    const earlier = (p.history || []).map((h) => `
+      <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(h.files)}${h.text ? `<div class="body">${esc(h.text)}</div>` : ''}</div>
+      <div class="entry assistant pending">${msgHTML({ ...h.reply, role: 'assistant', _live: false })}</div>`).join('');
+    const queued = (p.queued || []).map((q) => `
+      <div class="entry user queued"><div class="who"><span>Queued · goes in when Claude finishes</span></div>${filesLine(q.files)}<div class="body">${esc(q.text)}</div></div>`).join('');
+    el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
         ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
         ${p.done && !p.relayed ? '' : `<div class="pendingStatus">${esc(p.status || '')}</div>`}
-      </div>`;
+      </div>` + queued;
     if (stick) t.scrollTop = t.scrollHeight;
   });
 }
@@ -1028,6 +1042,7 @@ function finishPending(p = state.pending) {
   p.done = true;
   p.reply._live = false;
   p.reply.tools.forEach((t) => (t.done = true));
+  if (p.queued?.length) return advanceQueue(p); // a message you sent meanwhile goes in now
   // Swap in the real entries once the chat's transcript has them (an error stays until the next send).
   p.relayed = !p.reply.error && !!p.reply.relay?.ok;
   p.waitUntil = p.reply.error ? Infinity : Date.now() + (p.relayed ? 10 * 60e3 : 20000);
@@ -1046,7 +1061,10 @@ function settlePending() {
   if (!p || !p.done || !state.chat || state.chat.session_id !== p.sessionId) return;
   const fresh = state.chat.entries.slice(p.startTotal);
   // Relayed: the desktop chat has picked it up once your message shows there; its reply then streams in for real.
-  const caughtUp = p.relayed ? fresh.some((e) => e.role === 'user' && e.from) : fresh.some((e) => e.role === 'assistant' && e.text);
+  // Every message sent from here (queued ones too) must be in the transcript, with a reply after the last.
+  const users = fresh.filter((e) => e.role === 'user' && !e.meta);
+  const caughtUp = p.relayed ? fresh.some((e) => e.role === 'user' && e.from)
+    : users.length >= (p.history?.length || 0) + 1 && fresh.slice(fresh.indexOf(users.at(-1))).some((e) => e.role === 'assistant' && e.text);
   if (caughtUp || Date.now() > (p.waitUntil || 0)) {
     state.pending = null;
     if (pendingRaf) { cancelAnimationFrame(pendingRaf); pendingRaf = 0; }
@@ -1877,7 +1895,8 @@ async function resumeInline(sessionId) {
     state.rendered = startTotal;
   }
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  const p = { sessionId, conv, text, reply, files: lastUser?.attachments, startTotal, status: 'Still running…', done: false };
+  const p = { sessionId, conv, text, reply, files: lastUser?.attachments, startTotal, status: 'Still running…', done: false, history: [],
+    queued: (conv.queue || []).map((q) => ({ text: q.body?.prompt || '', files: [] })) };
   state.pending = p;
   setReplyBusy(true);
   drawPending(true);
@@ -2185,7 +2204,7 @@ $('#autoRefreshDesktop').addEventListener('change', () => ls.set('autoRefreshDes
 state.suggest = null; // { sid, key, text }
 function setReplyPlaceholder() {
   const sug = state.suggest && state.chat && state.suggest.sid === state.chat.session_id && !state.newChat ? state.suggest.text : '';
-  $('#reply').placeholder = state.replyBusy ? `Claude is replying on ${PC()}…`
+  $('#reply').placeholder = state.replyBusy ? `Claude is working on ${PC()}… type to queue your next message`
     : state.newChat ? 'What should Claude work on?'
     : sug && !coarse ? `${sug}   ⇥ Tab` : 'Reply to this chat…';
   const chip = $('#replySuggest');
@@ -2246,3 +2265,53 @@ function saveChatSettings(sid) {
   }).catch(() => {});
 }
 
+
+// ---------------- sending while Claude works ----------------
+// Like the desktop app: a message sent while this chat's reply is running waits its
+// turn. The server keeps the queue, so it goes in even if this page is closed.
+$('#reply').addEventListener('input', updateSendButton);
+async function queueSend(p, text) {
+  const files = takeFiles('reply');
+  const asMe = !$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked;
+  $('#reply').value = ''; autoGrow($('#reply')); updateSendButton();
+  let r;
+  try {
+    r = await fetch('/api/ask', {
+      method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: text, conversation_id: p.conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), attachments: files.map((f) => f.id) }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  } catch (err) { $('#reply').value = text; autoGrow($('#reply')); updateSendButton(); return replyNotice(`Could not send: ${esc(err.message)}`); }
+  if ((r.headers.get('content-type') || '').includes('application/json')) {
+    // queued on the server: it goes in when the running reply ends
+    p.queued.push({ text, files });
+    drawPending(true);
+    return;
+  }
+  // The reply ended just before this arrived, so it started right away: follow it.
+  p.queued.unshift({ text, files, response: r });
+  if (p.done) advanceQueue(p);
+}
+// The running reply ended and a queued message goes in next: keep the finished turn in
+// view and follow the new one.
+async function advanceQueue(p) {
+  const next = p.queued.shift();
+  p.history.push({ text: p.text, reply: p.reply, files: p.files });
+  Object.assign(p, { text: next.text, files: next.files, reply: { role: 'assistant', text: '', tools: [], _live: true }, done: false, status: 'Sending your next message…' });
+  if (state.chat?.session_id === p.sessionId) { setReplyBusy(true); drawPending(true); }
+  let res = next.response || null;
+  if (!res) {
+    // the server starts it a moment after the last reply ends
+    for (let i = 0; i < 60; i++) {
+      const c = await api(`/api/conversations/${p.conv.id}`).catch(() => null);
+      if (c?.running) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  follow(p.conv, p.reply, res, {
+    inline: true,
+    status: (t) => { p.status = t; drawPending(); },
+    update: () => drawPending(),
+    finish: () => finishPending(p),
+  });
+}

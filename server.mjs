@@ -57,6 +57,8 @@ function savePrefs() {
 // ---------- conversation store ----------
 let conversations = [];
 try { conversations = JSON.parse(fs.readFileSync(CONV_FILE, 'utf8')); } catch { conversations = []; }
+// Messages still queued from before a restart go in once the server is up.
+setTimeout(() => { for (const c of conversations) if (c.queue?.length) startQueued(c); }, 15000);
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -551,18 +553,46 @@ async function ask(req, res) {
     c = { id: crypto.randomUUID(), title: prompt.slice(0, 70), mode: 'lens', sdkSessionId: null, focusId: body.focus_id || null, created: now, updated: now, messages: [] };
     conversations.push(c);
   }
-  if (isRunning(c.id)) return json(res, 409, { error: 'this conversation is already running' });
+  if (isRunning(c.id)) {
+    // A reply is still running in this chat: the message waits its turn and goes in
+    // when that reply ends (even if the page is closed by then).
+    if (c.mode !== 'pc') return json(res, 409, { error: 'this conversation is already running' });
+    (c.queue ||= []).push({ body, at: now });
+    save();
+    return json(res, 200, { queued: true, position: c.queue.length });
+  }
   if (c.mode === 'pc') {
     const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
     if (live && live.status !== 'idle' && live.entrypoint !== 'claude-desktop') return json(res, 409, { error: openMessage(live) });
   }
+  return startAsk(c, body, files, prompt, now, { req, res });
+}
 
+// The next message queued in a chat, once its reply has ended.
+async function startQueued(c, tries = 0) {
+  if (!conversations.includes(c) || isRunning(c.id) || !c.queue?.length) return;
+  if (c.mode === 'pc') {
+    const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
+    if (live && live.status !== 'idle' && live.entrypoint !== 'claude-desktop') {
+      if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
+      return;
+    }
+  }
+  const { body } = c.queue.shift();
+  save();
+  const files = await uploads.resolve(body.attachments);
+  const prompt = String(body.prompt || '').trim() || (files.length ? 'Please look at the attached file' + (files.length > 1 ? 's.' : '.') : '');
+  if (!prompt) return startQueued(c);
+  startAsk(c, body, files, prompt, new Date().toISOString(), null).catch((e) => console.error('queued message failed:', e.message));
+}
+
+async function startAsk(c, body, files, prompt, now, viewer) {
   const t = { events: [], done: false, subs: new Set(), abort: new AbortController(), doneAt: 0 };
   turns.set(c.id, t);
   const emit = (event, data) => pushEvent(t, event, data);
   const abort = t.abort;
-  // The turn runs on its own; this request is just the first viewer.
-  attach(req, res, t, 0);
+  // The turn runs on its own; the request that started it (if any) is just the first viewer.
+  if (viewer) attach(viewer.req, viewer.res, t, 0);
   const fullTools = body.full_tools === true || body.permission === 'bypassPermissions';
   const permission = PERMS.test(body.permission || '') ? body.permission : undefined;
   if (c.newSession && c.title === 'New chat') c.title = '⇢ ' + prompt.slice(0, 70);
@@ -662,6 +692,8 @@ async function ask(req, res) {
     c.updated = new Date().toISOString();
     save();
     emit('end', {});
+    // Messages sent while this reply ran go in now, one at a time.
+    if (c.queue?.length) setTimeout(() => startQueued(c), 300);
   }
 }
 
