@@ -1025,8 +1025,8 @@ function drawPending(scroll) {
     const earlier = (p.history || []).map((h) => `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(h.files)}${h.text ? `<div class="body">${esc(h.text)}</div>` : ''}</div>
       <div class="entry assistant pending">${msgHTML({ ...h.reply, role: 'assistant', _live: false })}</div>`).join('');
-    const queued = (p.queued || []).map((q) => `
-      <div class="entry user queued"><div class="who"><span>Queued · goes in when Claude finishes</span></div>${filesLine(q.files)}<div class="body">${esc(q.text)}</div></div>`).join('');
+    const queued = (p.queued || []).map((q, i) => `
+      <div class="entry user queued"><div class="who"><span>Queued · goes in when Claude finishes</span><button type="button" class="linkish unqueue" data-unqueue="${i}">Remove</button></div>${filesLine(q.files)}<div class="body">${esc(q.text)}</div></div>`).join('');
     el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
@@ -2315,3 +2315,14 @@ async function advanceQueue(p) {
     finish: () => finishPending(p),
   });
 }
+
+// Taking a queued message back before it goes in.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-unqueue]');
+  const p = state.pending;
+  if (!b || !p) return;
+  const i = Number(b.dataset.unqueue);
+  try { await api(`/api/conversations/${p.conv.id}/queue/${i}`, { method: 'DELETE' }); } catch (err) { return replyNotice(`Could not remove it: ${esc(err.message)}`); }
+  p.queued.splice(i, 1);
+  drawPending();
+});

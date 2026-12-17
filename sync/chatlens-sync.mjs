@@ -217,6 +217,33 @@ async function liveSessions() {
 
 // ---- jobs: continue a chat in its own session, on this PC ----
 const jobsRunning = new Map(); // job id -> child process
+// After Claude finishes a reply (its "result"), Claude Code can stay running for
+// background commands it started. ChatLens counts the reply as done; this leftover
+// work is stopped when the next message for that chat arrives, when the desktop app
+// opens the chat (two writers on one transcript), or after 30 minutes.
+const leftovers = new Map(); // session id -> { proc, pid, jobId, resultAt }
+const LEFTOVER_MAX_MS = 30 * 60e3;
+function killTree(pid) {
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    else process.kill(pid);
+  } catch { /* already gone */ }
+}
+async function stopLeftover(sessionId, why) {
+  const left = leftovers.get(sessionId);
+  if (!left) return;
+  leftovers.delete(sessionId);
+  if (left.proc.exitCode !== null || left.proc.signalCode) return;
+  log('stopping background work left by job', left.jobId, 'in session', sessionId, `(${why})`);
+  killTree(left.pid);
+  for (let i = 0; i < 50 && left.proc.exitCode === null && !left.proc.signalCode; i++) await new Promise((r) => setTimeout(r, 100));
+}
+function sweepLeftovers(live) {
+  for (const [sid, left] of leftovers) {
+    if (Date.now() - left.resultAt > LEFTOVER_MAX_MS) stopLeftover(sid, 'still running 30 minutes after the reply finished');
+    else if (live.some((s) => s.sessionId === sid && s.entrypoint === 'claude-desktop')) stopLeftover(sid, 'the desktop app opened the chat');
+  }
+}
 
 // Files attached in ChatLens: the note that tells Claude where they are.
 const kb = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -349,6 +376,8 @@ async function runJob(ch, job) {
     return send({ type: 'chatlens_exit', code: 0, relayed: true });
   }
   if (!job.cwd || !fs.existsSync(job.cwd)) return fail(job.newSession ? `That folder doesn't exist on this PC: ${job.cwd}` : `The chat's folder no longer exists on this PC: ${job.cwd}`);
+  // Background work a previous ChatLens reply left running in this chat goes first.
+  await stopLeftover(job.sessionId, 'a new message for the chat arrived');
   // One writer per transcript: take the chat over from the desktop app if it's idle there, never if busy.
   if (!job.newSession) {
     const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
@@ -368,13 +397,30 @@ async function runJob(ch, job) {
     ch.request({ op: 'event', job: job.id }, Buffer.from(chunk)).catch(() => {});
   };
   proc.stdout.setEncoding('utf8');
-  proc.stdout.on('data', (d) => { pending += d; if (!timer) timer = setTimeout(flush, 120); });
+  let resultSeen = false, lines = '';
+  proc.stdout.on('data', (d) => {
+    pending += d; if (!timer) timer = setTimeout(flush, 120);
+    // The reply is finished once Claude Code prints its result; anything after is background work.
+    if (resultSeen) return;
+    lines += d;
+    let i;
+    while ((i = lines.indexOf('\n')) >= 0) {
+      const l = lines.slice(0, i); lines = lines.slice(i + 1);
+      if (!l.includes('"result"')) continue;
+      let o; try { o = JSON.parse(l); } catch { continue; }
+      if (o.type !== 'result' || (o.num_turns === 0 && !o.duration_api_ms)) continue; // not the reply's own result
+      resultSeen = true; lines = '';
+      leftovers.set(job.sessionId, { proc, pid: proc.pid, jobId: job.id, resultAt: Date.now() });
+      break;
+    }
+  });
   proc.stderr.setEncoding('utf8');
   proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
   proc.on('error', (e) => { stderr += `\nspawn failed: ${e.message}`; });
   proc.on('close', (code) => {
     clearTimeout(timer); pending += '\n'; flush();
     jobsRunning.delete(job.id);
+    if (leftovers.get(job.sessionId)?.proc === proc) leftovers.delete(job.sessionId);
     log('job', job.id, 'finished, code', code);
     // A chat started from ChatLens: add it to the desktop app's sidebar too.
     const add = job.newSession && job.addToDesktop && code === 0 ? addToDesktopApp(job.sessionId).then((r) => log('job', job.id, r.ok ? 'added the new chat to the desktop app' : 'could not add it to the desktop app: ' + r.detail)) : Promise.resolve();
@@ -489,6 +535,7 @@ async function runSession() {
 
     // Live sessions: resend when they change, and every 20 s so the server can tell the PC is up.
     const live = await liveSessions();
+    sweepLeftovers(live);
     const liveKey = JSON.stringify(live);
     if (liveKey !== lastLive || Date.now() - lastLiveAt > 20000) {
       const r = await ch.request({ op: 'put', path: 'live.json' }, Buffer.from(JSON.stringify({ at: new Date().toISOString(), from: os.hostname(), sessions: live })));
