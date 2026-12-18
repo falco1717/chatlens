@@ -613,3 +613,28 @@ a.kv.link:hover { background: var(--panel2); }
 .usagePop .ubar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .usagePop .ureset { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
 .usagePop .uat { font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+
+/* editing a past message */
+.uActions { display: flex; justify-content: flex-end; margin: 2px 4px 0; opacity: 0; transition: opacity .15s; }
+.entry.user:hover .uActions, .uActions:focus-within { opacity: 1; }
+@media (hover: none) { .uActions { opacity: .7; } }
+.uActions .editMsg { font-size: 12px; color: var(--muted); }
+.entry.afterEdit { opacity: .35; }
+#editBar { max-width: 760px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+#editBar .editFiles { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+
+/* message buttons: Edit · Rewind · Fork · Copy, and Copy · Retry under replies */
+.uActions { gap: 10px; }
+.aActions { display: flex; gap: 10px; margin-top: 4px; opacity: 0; transition: opacity .15s; }
+.entry.assistant:hover .aActions, .aActions:focus-within { opacity: 1; }
+@media (hover: none) { .aActions { opacity: .7; } }
+.uActions .linkish, .aActions .linkish { font-size: 12px; color: var(--muted); }
+.retryBtn.hidden { display: none; }
+.rewindMenu { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin: 6px 0 0 auto; width: 260px; background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; }
+.rewindMenu button { background: transparent; border: 0; text-align: left; justify-content: flex-start; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; }
+.rewindMenu button:hover { background: var(--panel2); }
+.rewindMenu .rwNote { font-size: 11.5px; color: var(--muted); padding: 4px 10px 2px; }
+.slashMenu { max-width: 760px; margin: 0 auto 6px; background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 4px; max-height: 300px; overflow: auto; }
+.slashMenu button { display: flex; gap: 10px; width: 100%; background: transparent; border: 0; justify-content: flex-start; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; }
+.slashMenu button span { color: var(--muted); font-size: 12.5px; }
+.slashMenu button.on, .slashMenu button:hover { background: var(--panel2); }

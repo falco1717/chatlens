@@ -262,8 +262,13 @@ function stdinFor(prompt, images) {
   content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
   return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 }
-function cliArgs({ sessionId, newSession, model, effort, fullTools, permission, ultracode }, extraDirs = [], streamIn = false) {
-  const a = ['-p', ...(newSession ? ['--session-id', sessionId] : ['--resume', sessionId]), '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode }, extraDirs = [], streamIn = false) {
+  // fork: an edited message. Continue the original chat from just before it, as this new session.
+  const start = newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
+    : newSession ? ['--session-id', sessionId]
+    // edit / rewind / retry: continue this same chat from an earlier point
+    : resumeAt ? ['--resume', sessionId, '--resume-session-at', resumeAt] : ['--resume', sessionId];
+  const a = ['-p', ...start, '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
   if (model) a.push('--model', model);
   if (effort) a.push('--effort', effort);
   if (permission === 'acceptEdits' || permission === 'plan' || permission === 'auto') a.push('--permission-mode', permission);
@@ -274,6 +279,19 @@ function cliArgs({ sessionId, newSession, model, effort, fullTools, permission, 
   if (ultracode) a.push('--settings', JSON.stringify({ ultracode: true }));
   for (const d of extraDirs) a.push('--add-dir', d); // so Claude may read attached files
   return a;
+}
+
+// File checkpoints (so a later edit can put files back) are off for scripted runs unless asked for.
+const CHECKPOINT_ENV = { ...process.env, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' };
+// Put files back the way they were at a message (Claude Code's own file checkpoints), then exit.
+function restoreFilesAt(exe, sessionId, userMessageId, cwd) {
+  return new Promise((resolve) => {
+    const p = spawn(exe, ['-p', '--resume', sessionId, '--rewind-files', userMessageId], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
+    p.on('error', (e) => resolve({ ok: false, detail: e.message }));
+    p.on('close', (code) => resolve({ ok: code === 0, detail: out.trim().slice(-400) }));
+  });
 }
 // The image name of a running process (Windows), or null.
 
@@ -336,6 +354,13 @@ async function takeOver(sessionId, { answering = false } = {}) {
 async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
+  // Put files back the way they were at one of your messages (code-only rewind).
+  if (job.kind === 'rewind-files') {
+    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.user, job.cwd);
+    log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.user, r.ok ? '' : r.detail);
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+    return send({ type: 'chatlens_exit', code: 0 });
+  }
   // Restart the desktop app so its open chats show what ChatLens added.
   if (job.kind === 'refresh-desktop') {
     log('job', job.id, 'refreshing the desktop app');
@@ -383,8 +408,18 @@ async function runJob(ch, job) {
     const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
     if (blocked) return fail(blocked);
   }
-  log('job', job.id, job.newSession ? 'starting new session' : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
-  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs, images.length > 0), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  if (!job.newSession && job.restoreAt) {
+    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.restoreAt, job.cwd);
+    log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.restoreAt, r.ok ? '' : r.detail);
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+  }
+  if (job.newSession && job.fork?.restoreFiles) {
+    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
+    log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+  }
+  log('job', job.id, job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
+  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs, images.length > 0), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
   jobsRunning.set(job.id, proc);
   proc.stdin.end(stdinFor(job.prompt, images));
   // Forward stdout in small batches of whole lines.
