@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ChatIndex, renderForModel } from './lib/indexer.mjs';
+import { ChatIndex, renderForModel, deadBranches } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
@@ -208,6 +208,7 @@ const clip = (s, n) => (s && s.length > n ? s.slice(0, n) : s);
 // text is fetched per entry on demand.
 function viewEntry(m) {
   const e = { i: m.i, role: m.role, ts: m.ts, sidechain: m.sidechain || undefined };
+  if (viewEntry.dead?.has(m.uuid)) e.dead = true;
   if (m.role === 'assistant') {
     e.text = m.text; e.error = m.error || undefined;
     if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
@@ -215,6 +216,7 @@ function viewEntry(m) {
     e.text = clip(m.text, 400); e.more = m.text.length > 400 || undefined; e.isError = m.isError || undefined; e.toolUseId = m.toolUseId || undefined;
   } else if (m.role === 'user') {
     e.text = m.meta ? clip(m.text, 2000) : m.search; e.meta = m.meta || undefined; e.from = m.from || undefined;
+    if (!m.meta && m.uuid) { e.uuid = m.uuid; e.parent = m.parent || undefined; }
     if (m.img) e.imgs = m.img.types.length;
   } else e.text = m.text;
   return e;
@@ -287,6 +289,24 @@ function chatDetails(s) {
   };
 }
 
+// viewEntry marks entries an in-place edit or rewind replaced.
+function withDead(s, fn) { viewEntry.dead = s ? deadBranches(s) : null; try { return fn(); } finally { viewEntry.dead = null; } }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Commands Claude Code offers (from the start of each reply on the PC), for the reply box's / menu.
+const COMMANDS_FILE = path.join(DATA, 'commands.json');
+let commands = null;
+try { commands = JSON.parse(fs.readFileSync(COMMANDS_FILE, 'utf8')); } catch { commands = null; }
+// Interactive-only in Claude Code, or they don't run in a reply sent from here.
+const NO_COMMANDS = new Set(['help', 'memory', 'status', 'btw', 'todos', 'config', 'mcp', 'agents', 'auto-mode-setup', 'color', 'heapdump', 'import', 'design-consent', 'design-revoke', 'list-agents', 'team-onboarding', 'output-style', 'login', 'logout', 'vim', 'terminal-setup', 'ide', 'permissions', 'hooks', 'resume', 'exit', 'theme', 'rewind', 'fast', 'focus', 'workflow-launch-exec']);
+function noteCommands(init) {
+  if (!Array.isArray(init?.slash_commands)) return;
+  const list = init.slash_commands.filter((c) => typeof c === 'string' && !c.startsWith('__') && !NO_COMMANDS.has(c));
+  if (JSON.stringify(list) === JSON.stringify(commands?.list)) return;
+  commands = { list, at: new Date().toISOString() };
+  fs.writeFile(COMMANDS_FILE, JSON.stringify(commands), () => {});
+}
+
 // ---------- routes ----------
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -322,7 +342,7 @@ async function handle(req, res) {
     const pcList = pcs ? pcs.list().map(({ id, name, kind, lastSync }) => ({ id, name, kind, lastSync })) : [{ id: 'local', name: os.hostname(), kind: 'local' }];
     const newest = pcList.filter((x) => x.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync))[0];
     if (pcs && newest) sync = { at: newest.lastSync, from: newest.name };
-    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage });
+    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
   }
   if (p === '/api/chats') {
     await index.ensureFresh();
@@ -413,7 +433,7 @@ async function handle(req, res) {
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
-      entries: (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry),
+      entries: withDead(sub ? null : s, () => (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry)),
     });
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/settings$/)) && req.method === 'PUT') {
@@ -484,7 +504,7 @@ async function handle(req, res) {
     const from = Math.max(0, Number(url.searchParams.get('from')) || 0);
     // Resend the last couple of entries: a streamed reply grows in place.
     const start = Math.max(0, Math.min(from, s.messages.length) - 2);
-    return json(res, 200, { total: s.messages.length, start, updated: s.updated, entries: s.messages.slice(start).map(viewEntry) });
+    return json(res, 200, { total: s.messages.length, start, updated: s.updated, entries: withDead(s, () => s.messages.slice(start).map(viewEntry)) });
   }
   // Continue a chat on the PC in its own session (same id: the desktop app shows the new turns).
   if (p === '/api/continue' && req.method === 'POST') {
@@ -515,6 +535,35 @@ async function handle(req, res) {
       return json(res, 200, refreshDesktop(pc, 'button'));
     }
     return json(res, 200, refreshes.get(url.searchParams.get('pc') || 'default') || { state: 'none' });
+  }
+  // Edit a past message: a new branch chat that continues from just before it
+  // (the original is left as it was), optionally putting files back first.
+  if (p === '/api/edit' && req.method === 'POST') {
+    const body = await readBody(req);
+    const s = index.get(String(body.session_id || ''));
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    const msg = s.messages.find((x) => x.uuid === body.message_uuid && x.role === 'user' && !x.meta);
+    if (!msg) return json(res, 404, { error: 'message not found in that chat' });
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const fork = msg.parent ? { from: s.id, at: msg.parent, user: msg.uuid, restoreFiles: body.restore_files === true } : null;
+    const c = { id: crypto.randomUUID(), title: '⇢ ' + (s.title || 'Edited chat').slice(0, 60) + ' (edited)', mode: 'pc', sessionId: id, sourceId: id, cwd: s.cwd, pc: s.pc || null,
+      newSession: true, startedHere: true, editOf: { session: s.id, message: msg.uuid }, fork, created: now, updated: now, messages: [] };
+    conversations.push(c); save();
+    return json(res, 200, c);
+  }
+  // Put the files Claude changed back the way they were at one of your messages (Claude Code's rewind, code only).
+  if (p === '/api/rewind-files' && req.method === 'POST') {
+    const body = await readBody(req);
+    const s = index.get(String(body.session_id || ''));
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    if (!UUID.test(body.message_uuid || '')) return json(res, 400, { error: 'bad message id' });
+    let result = null;
+    try {
+      await runOnPc({ id: crypto.randomUUID(), kind: 'rewind-files', sessionId: s.id, user: body.message_uuid, cwd: s.cwd, pcId: s.pc || 'default' },
+        { onLine: (o) => { if (o.type === 'chatlens_files_restored') result = o; }, onStatus: () => {} });
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
+    return json(res, result?.ok ? 200 : 409, result?.ok ? { ok: true, detail: result.detail } : { error: result?.detail || 'The PC did not say whether it worked.' });
   }
   if (p === '/api/new-chat' && req.method === 'POST') {
     const body = await readBody(req);
@@ -670,8 +719,10 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       }, c.sessionId);
       let relay = null;
       const { code, stderr, relayed } = await runOnPc(
-        { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined },
-        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+        { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
+          resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
+          restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined },
+        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') noteCommands(o); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.

@@ -167,7 +167,7 @@ function renderList() {
   $('#searchBanner').classList.add('hidden');
   // Copies (forks) of other chats are hidden unless "forks" is ticked.
   const pcF = $('#pcFilter').value;
-  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !(c.chatlens_fork || c.fork_of)) && (!project || c.project === project) && (!pcF || c.pc === pcF));
+  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
       <div class="t">${c.live ? liveDot(c.live) : ''}${esc(c.title)}</div>
@@ -239,6 +239,7 @@ const CHUNK = 150;
 async function openChat(id, sub, index) {
   const key = id + '|' + (sub || '');
   if (state.newChat) leaveNewChat();
+  if (state.editing && state.editing.sid !== id) cancelEdit();
   if (state.chat?._key !== key) {
     $('#transcript').innerHTML = '<div class="muted" style="text-align:center;padding:40px">Loading…</div>';
     try {
@@ -274,6 +275,7 @@ const isPlanTool = (t) => t.name === PLAN_TOOL || t.name === 'TodoWrite';
 const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t));
 function buildEntry(e, prefix = 'e', sid = '') {
   const frag = document.createDocumentFragment();
+  if (e.dead) return frag; // replaced by an edit or rewind
   const div = document.createElement('div');
   div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}${e.from ? ' relayed' : ''}`;
   div.id = prefix + e.i;
@@ -667,7 +669,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
   }
   if (e.role === 'assistant') {
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('');
-    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}`;
+    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="linkish" data-copy="${e.i}">Copy</button><button type="button" class="linkish retryBtn" data-retry="${e.i}" title="Send your last message again and replace this reply">Retry</button></div>` : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
@@ -676,7 +678,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
     return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
   if (e.role === 'summary') return `<details class="tool compactSum"><summary>Compacted the session</summary><div class="body">${md(e.text)}</div></details>`;
-  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${head}`;
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions">${e.parent ? `<button type="button" class="linkish" data-msg-edit="${e.i}" title="Change this message; sending replaces it and everything after it in this chat">Edit</button><button type="button" class="linkish" data-msg-rewind="${e.i}" title="Go back to before this message: the conversation, the files Claude changed, or both">Rewind</button>` : ''}<button type="button" class="linkish editMsg" data-edit="${e.i}" title="Start a new branch chat from before this message; this chat stays as it was">Fork</button><button type="button" class="linkish" data-copy="${e.i}">Copy</button></div>` : ''}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 // Pick the most telling field of a tool input for the one-line header.
@@ -915,6 +917,7 @@ $('#replyBar').addEventListener('submit', async (e) => {
     return queueSend(state.pending, text);
   }
   if (state.newChat) return startNewChat(text);
+  if (state.editing && state.editing.sid === state.chat?.session_id) return startEdit(text);
   if (!state.chat) return;
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
   if (!text && !readyFiles('reply').length) return;
@@ -959,12 +962,15 @@ async function continueInline(sessionId, text, opts = {}) {
 async function sendInline(conv, sessionId, text, opts = {}) {
   state.suggest = null;
   $('#reply').value = ''; autoGrow($('#reply')); if (coarse) $('#reply').blur();
-  const asMe = !opts.relay && (opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked));
+  const rw = opts.rewind || (state.rewind?.sid === sessionId ? state.rewind : null);
+  // An edit or rewind takes the chat over (a relayed message can't change its history).
+  const asMe = !!rw || (!opts.relay && (opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked)));
   const files = opts.noFiles ? [] : takeFiles('reply');
   const chat = state.chat;
-  renderMore(chat.entries.length); // show everything up to now
+  if (rw) { endRewind(true); for (let k = rw.i; k < state.rendered; k++) removeEntryEls(k); state.rendered = Math.min(state.rendered, rw.i); regroup(); }
+  else renderMore(chat.entries.length); // show everything up to now
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  const p = { sessionId, conv, text, reply, asMe, files, startTotal: chat.entries.length, status: `Sending to ${PC()}…`, done: false, history: [], queued: [] };
+  const p = { sessionId, conv, text, reply, asMe, files, startTotal: rw ? rw.i : chat.entries.length, status: `Sending to ${PC()}…`, done: false, history: [], queued: [] };
   state.pending = p;
   drawPending(true);
   setReplyBusy(true);
@@ -973,7 +979,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
       // Ultracode is a Claude Code setting (the "ultracode" word in a message does nothing in a turn run from here).
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, rewind_at: rw?.at, restore_files_at: rw?.files ? rw.uuid : undefined, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -1062,7 +1068,7 @@ function settlePending() {
   const fresh = state.chat.entries.slice(p.startTotal);
   // Relayed: the desktop chat has picked it up once your message shows there; its reply then streams in for real.
   // Every message sent from here (queued ones too) must be in the transcript, with a reply after the last.
-  const users = fresh.filter((e) => e.role === 'user' && !e.meta);
+  const users = fresh.filter((e) => e.role === 'user' && !e.meta && !e.dead);
   const caughtUp = p.relayed ? fresh.some((e) => e.role === 'user' && e.from)
     : users.length >= (p.history?.length || 0) + 1 && fresh.slice(fresh.indexOf(users.at(-1))).some((e) => e.role === 'assistant' && e.text);
   if (caughtUp || Date.now() > (p.waitUntil || 0)) {
@@ -2365,3 +2371,180 @@ document.addEventListener('click', (e) => { if (!e.target.closest('#usagePop, #u
 async function refreshUsage() { try { const s = await api('/api/status'); renderUsage(s.usage); } catch { /* offline */ } }
 setInterval(() => { if (document.visibilityState === 'visible') refreshUsage(); }, 60000);
 refreshUsage();
+
+// ---------------- editing a past message (like Claude Code's edit / rewind) ----------------
+// Edit puts the message back in the box. Sending it continues the chat from just
+// before that message, with the new text, as a new branch chat (the original stays as
+// it was; editing in place would fight the desktop app, which keeps its own copy of
+// where the chat ends). Optionally the files Claude changed are put back first.
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-edit]');
+  if (!b || !state.chat) return;
+  const e = state.chat.entries[Number(b.dataset.edit)];
+  if (!e?.uuid) return;
+  if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) before editing an earlier message.');
+  state.editing = { sid: state.chat.session_id, uuid: e.uuid, i: e.i };
+  const bar = $('#editBar');
+  bar.innerHTML = `<b>Forking from this message.</b> Sending starts a new branch chat from just before it (the desktop app gets it too); this chat stays as it was.
+    <label class="editFiles"><input type="checkbox" id="editRestore"> Also put files back the way they were at this message</label>
+    <button type="button" class="linkish" id="editCancel">Cancel</button>`;
+  bar.classList.remove('hidden');
+  $('#editCancel').onclick = cancelEdit;
+  document.querySelectorAll('#transcript .entry').forEach((el) => {
+    const k = Number((el.id.match(/^e(\d+)/) || [])[1]);
+    el.classList.toggle('afterEdit', Number.isFinite(k) && k >= e.i);
+  });
+  $('#reply').value = e.text || '';
+  autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
+  $('#reply').focus();
+  b.closest('.entry')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+});
+function cancelEdit() {
+  state.editing = null;
+  $('#editBar').classList.add('hidden');
+  document.querySelectorAll('#transcript .afterEdit').forEach((el) => el.classList.remove('afterEdit'));
+  $('#reply').value = ''; autoGrow($('#reply')); updateSendButton();
+}
+async function startEdit(text) {
+  const ed = state.editing;
+  if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
+  if (!text && !readyFiles('reply').length) return;
+  const restore = !!$('#editRestore')?.checked;
+  let conv;
+  try { conv = await api('/api/edit', { method: 'POST', body: JSON.stringify({ session_id: ed.sid, message_uuid: ed.uuid, restore_files: restore }) }); }
+  catch (err) { return replyNotice(`Could not start the edit: ${esc(err.message)}`); }
+  const from = state.chat;
+  const sid = conv.sessionId;
+  const opts = state.chatOpts.get(from.session_id);
+  if (opts) state.chatOpts.set(sid, opts);
+  saveChatSettings(sid);
+  cancelEdit();
+  // the branch keeps the conversation up to the edited message; show that much until its own copy syncs
+  const kept = from.entries.slice(0, ed.i);
+  const now = new Date().toISOString();
+  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: (from.title || 'Chat') + ' (edited)', cwd: from.cwd, project: from.project, created: now, updated: now, entries: kept, subagents: [], earlier: [], settings: from.settings || {} };
+  location.hash = `#/chat/${sid}`;
+  renderHeader();
+  $('#transcript').innerHTML = '';
+  state.first = state.rendered = 0;
+  renderMore(kept.length);
+  if (restore) replyNotice('Putting files back the way they were at that message, then sending…');
+  return sendInline(conv, sid, text, {});
+}
+
+// ---------------- Edit / Rewind / Retry / Copy (like Claude Code) ----------------
+// Edit and Rewind change this chat itself: your next message continues from before the
+// chosen message, replacing it and everything after it. Fork (above) makes a new chat.
+// Rewind can also put back the files Claude changed (Claude Code's checkpoints).
+state.rewind = null; // { sid, i, at, uuid, files, kind }
+function beginRewind(e, kind, files) {
+  if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) first.');
+  if (state.editing) cancelEdit();
+  state.rewind = { sid: state.chat.session_id, i: e.i, at: e.parent, uuid: e.uuid, files: !!files, kind };
+  document.querySelectorAll('#transcript .entry').forEach((el) => {
+    const k = Number((el.id.match(/^e(\d+)/) || [])[1]);
+    el.classList.toggle('afterEdit', Number.isFinite(k) && k >= e.i);
+  });
+  const bar = $('#editBar');
+  bar.innerHTML = kind === 'edit'
+    ? `<b>Editing your message.</b> Sending replaces it, and everything after it, in this chat.
+       <label class="editFiles"><input type="checkbox" id="rewindFiles"> Also put files back the way they were at this message</label>
+       <button type="button" class="linkish" data-rewind-cancel>Cancel</button>`
+    : `<b>Rewound to before this message.</b> Your next message continues from here and replaces what's dimmed${files ? '; the files are back the way they were' : ''}.
+       <button type="button" class="linkish" data-rewind-cancel>Undo</button>`;
+  bar.classList.remove('hidden');
+  const cb = $('#rewindFiles'); if (cb) cb.onchange = () => { if (state.rewind) state.rewind.files = cb.checked; };
+  $('#reply').value = e.text || ''; autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
+  $('#reply').focus();
+}
+function endRewind(keepText) {
+  state.rewind = null;
+  $('#editBar').classList.add('hidden');
+  document.querySelectorAll('#transcript .afterEdit').forEach((el) => el.classList.remove('afterEdit'));
+  if (!keepText) { $('#reply').value = ''; autoGrow($('#reply')); updateSendButton(); }
+}
+async function rewindFiles(e) {
+  replyNotice('Putting files back the way they were at that message…');
+  try {
+    await api('/api/rewind-files', { method: 'POST', body: JSON.stringify({ session_id: state.chat.session_id, message_uuid: e.uuid }) });
+    replyNotice('<b>Files put back</b> the way they were at that message.', true);
+    return true;
+  } catch (err) {
+    replyNotice(`<b>Files not put back.</b> ${esc(err.message)}${/not enabled|no file checkpoint/i.test(err.message) ? ' That message has no file checkpoint (replies ChatLens ran before Dec 18 kept none).' : ''}`, true);
+    return false;
+  }
+}
+function rewindMenu(btn, e) {
+  document.querySelector('.rewindMenu')?.remove();
+  const m = document.createElement('div');
+  m.className = 'rewindMenu';
+  m.innerHTML = `<button type="button" data-rw="both">Restore conversation and code</button>
+    <button type="button" data-rw="conv">Restore conversation only</button>
+    <button type="button" data-rw="code">Restore code only</button>
+    <div class="rwNote">Goes back to before this message. Code means the files Claude changed after it.</div>`;
+  btn.closest('.uActions').after(m);
+  m.onclick = async (ev) => {
+    const b = ev.target.closest('[data-rw]'); if (!b) return;
+    m.remove();
+    if (b.dataset.rw === 'code') return rewindFiles(e);
+    if (b.dataset.rw === 'both' && !(await rewindFiles(e))) return;
+    beginRewind(e, 'rewind', b.dataset.rw === 'both');
+  };
+}
+document.addEventListener('click', async (ev) => {
+  const t = ev.target.closest('[data-msg-edit], [data-msg-rewind], [data-copy], [data-retry], [data-rewind-cancel]');
+  if (!t) { if (!ev.target.closest('.rewindMenu')) document.querySelector('.rewindMenu')?.remove(); return; }
+  const chat = state.chat; if (!chat) return;
+  if (t.dataset.rewindCancel !== undefined) return endRewind(false);
+  const e = chat.entries[Number(t.dataset.msgEdit ?? t.dataset.msgRewind ?? t.dataset.copy ?? t.dataset.retry)];
+  if (!e) return;
+  if (t.dataset.copy !== undefined) {
+    try { await navigator.clipboard.writeText(e.text || ''); t.textContent = 'Copied'; setTimeout(() => (t.textContent = 'Copy'), 1500); } catch { replyNotice('The browser blocked copying.'); }
+    return;
+  }
+  if (t.dataset.msgEdit !== undefined) return beginRewind(e, 'edit', false);
+  if (t.dataset.msgRewind !== undefined) return rewindMenu(t, e);
+  if (t.dataset.retry !== undefined) {
+    // your last message before this reply, sent again from just before it
+    const u = [...chat.entries].slice(0, e.i).reverse().find((x) => x.role === 'user' && !x.meta && !x.dead && x.uuid);
+    if (!u?.parent) return replyNotice('There is no earlier message to retry from.');
+    if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) first.');
+    return continueInline(chat.session_id, u.text || '', { rewind: { sid: chat.session_id, i: u.i, at: u.parent, uuid: u.uuid } });
+  }
+});
+// Retry only on the newest reply (like the desktop app)
+function markLastReply() {
+  document.querySelectorAll('#transcript .retryBtn').forEach((b) => b.classList.add('hidden'));
+  const last = [...document.querySelectorAll('#transcript .entry.assistant:not(.hidden) .retryBtn')].pop();
+  if (last) last.classList.remove('hidden');
+}
+new MutationObserver(() => markLastReply()).observe($('#transcript'), { childList: true });
+
+// ---------------- the / menu (Claude Code's commands and your skills) ----------------
+const CMD_HELP = { compact: 'Summarize the conversation to free up context', clear: 'Start the conversation over', context: 'Show how full the context window is', cost: 'Show usage for this session', usage: 'Show plan usage limits', model: 'Show or change the model', init: 'Write a CLAUDE.md for this project', review: 'Review a pull request', 'security-review': 'Review the pending changes for security issues', rename: 'Rename this chat', recap: 'Recap the session', insights: 'Insights about your sessions', effort: 'Show or change effort', doctor: 'Check the Claude Code install', 'code-review': 'Review the current diff for bugs', simplify: 'Clean up the changed code', schedule: 'Schedule a cloud agent', loop: 'Run something on an interval', goal: 'Set a goal for the session', autocompact: 'Auto-compact settings' };
+function slashItems() {
+  const v = $('#reply').value;
+  if (!v.startsWith('/') || /\s/.test(v) || !state.commands?.length) return [];
+  const q = v.slice(1).toLowerCase();
+  return state.commands.filter((c) => c.toLowerCase().includes(q)).sort((a, b) => (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 12);
+}
+let slashSel = 0;
+function drawSlash() {
+  let m = $('#slashMenu');
+  const items = slashItems();
+  if (!items.length) { m?.remove(); return; }
+  if (!m) { m = document.createElement('div'); m.id = 'slashMenu'; m.className = 'slashMenu'; $('#replyBar .composerBox').before(m); }
+  slashSel = Math.min(slashSel, items.length - 1);
+  m.innerHTML = items.map((c, k) => `<button type="button" class="${k === slashSel ? 'on' : ''}" data-cmd="${esc(c)}"><b>/${esc(c)}</b><span>${esc(CMD_HELP[c] || (c.includes(':') ? 'Skill' : ''))}</span></button>`).join('');
+}
+function pickSlash(c) { $('#reply').value = '/' + c + ' '; $('#slashMenu')?.remove(); autoGrow($('#reply')); updateSendButton(); $('#reply').focus(); }
+$('#reply').addEventListener('input', () => { slashSel = 0; drawSlash(); });
+$('#reply').addEventListener('keydown', (ev) => {
+  const items = $('#slashMenu') ? slashItems() : [];
+  if (!items.length) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); slashSel = (slashSel + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; drawSlash(); }
+  else if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') { ev.preventDefault(); ev.stopImmediatePropagation(); pickSlash(items[slashSel]); }
+  else if (ev.key === 'Escape') { $('#slashMenu')?.remove(); }
+}, true);
+document.addEventListener('click', (ev) => { const b = ev.target.closest('#slashMenu [data-cmd]'); if (b) pickSlash(b.dataset.cmd); });
+(async () => { try { const s = await api('/api/status'); state.commands = s.commands || []; } catch { state.commands = []; } })();
