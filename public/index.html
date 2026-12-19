@@ -152,7 +152,6 @@
             <button type="button" class="micBtn" data-target="reply" aria-label="Dictate" title="Dictate"><svg><use href="#i-mic"/></svg></button>
             <button type="button" id="permBtn" class="chinBtn permBtn" aria-haspopup="menu" aria-label="Permission mode"></button>
             <span class="fill"></span>
-            <span id="histHint" class="histHint hidden"></span>
             <button type="button" id="modelBtn" class="chinBtn modelBtn" aria-haspopup="menu" title="Model"></button>
             <button type="button" id="usageRing" class="usageRing hidden" aria-label="View usage limits" aria-haspopup="dialog"><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="7.5"/><circle class="fillArc" cx="10" cy="10" r="7.5"/></svg></button>
             <button type="submit" class="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
@@ -163,6 +162,7 @@
           <span id="replyEnv" class="envChip"></span>
           <label class="asMe hidden" id="asMeWrap" title="On: counts as your own message, so approvals work; the desktop window shows it after it reloads. Off: relayed into the open window live, but it can't approve anything."><input type="checkbox" id="asMe"> Send as me</label>
           <span class="fill"></span>
+          <span id="histHint" class="histHint hidden"></span>
           <!-- the values behind the model and permission menus in the box -->
           <select id="replyModel" class="ghost hidden" aria-label="Model"></select>
           <button type="button" id="replyFast" class="ghost fastBtn" aria-pressed="false" aria-label="Fast mode" aria-keyshortcuts="Control+Alt+F"><svg><use href="#i-bolt"/></svg>Fast</button>

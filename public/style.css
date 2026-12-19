@@ -195,6 +195,8 @@ details.tool.err summary { color: var(--err); }
 .composerBox { display: flex; align-items: flex-end; gap: 6px; background: var(--raise); border: 1px solid var(--border); border-radius: 22px; padding: 5px 5px 5px 14px; }
 .composerBox:focus-within { border-color: var(--accent); }
 .composerBox textarea { flex: 1; border: 0; background: transparent; resize: none; padding: 7px 0; max-height: 38vh; min-height: 22px; line-height: 1.45; }
+/* a long placeholder suggestion stays on one line, cut off with … (no wrapping into a scrollbar) */
+.composerBox textarea:placeholder-shown { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .send { width: 36px; height: 36px; min-height: 36px; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); border: 0; flex-shrink: 0; }
 .send svg { width: 18px; height: 18px; }
 .send.stop { background: var(--text); color: var(--bg); }
@@ -651,8 +653,9 @@ a.kv.link:hover { background: var(--panel2); }
 .usageRing.hidden { display: none; }
 .usageRing svg { width: 20px; height: 20px; transform: rotate(-90deg); display: block; }
 .usageRing circle { fill: none; stroke-width: 3; }
-.usageRing .track { stroke: var(--border); }
-.usageRing .fillArc { stroke: var(--muted); stroke-linecap: round; transition: stroke-dasharray .3s; }
+/* a gauge, not a spinner: a full visible track with a square-ended fill */
+.usageRing .track { stroke: color-mix(in srgb, var(--muted) 38%, transparent); }
+.usageRing .fillArc { stroke: var(--text); stroke-linecap: butt; transition: stroke-dasharray .3s; }
 .usageRing.warn .fillArc { stroke: #c9901a; }
 .usageRing.crit .fillArc { stroke: var(--err); }
 .usagePop { position: absolute; right: 0; bottom: calc(100% + 6px); width: 240px; background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px; z-index: 20; font-size: 13px; color: var(--text); }
@@ -689,6 +692,7 @@ a.kv.link:hover { background: var(--panel2); }
 .slashMenu button { display: flex; gap: 10px; width: 100%; background: transparent; border: 0; justify-content: flex-start; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; }
 .slashMenu button span { color: var(--muted); font-size: 12.5px; }
 .slashMenu button.on, .slashMenu button:hover { background: var(--panel2); }
+.slashMenu .slashHead { font-size: 11.5px; color: var(--muted); padding: 6px 10px 2px; }
 
 /* message rows like the desktop app: time · fork · rewind · edit · copy */
 .uActions { align-items: center; gap: 2px; }
@@ -1050,7 +1054,12 @@ input.sbRename { flex: 1; min-width: 0; font: inherit; padding: 3px 7px; border-
 .chinBtn.warn, .chinBtn.warn:hover { color: #c9901a; }
 .permBtn .short { display: none; }
 .modelBtn span { overflow: hidden; text-overflow: ellipsis; }
-.histHint { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-right: 4px; }
+.histHint { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin: 0 6px; flex: 0 1 auto; }
+/* Alt+Up / Alt+Down landed here */
+.entry.user.jumpFlash { animation: jumpFlash 1.2s ease-out; }
+@keyframes jumpFlash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
+/* a message you sent into the running reply */
+.entry.user.steered .who span { color: var(--muted); }
 @media (max-width: 759px) {
   .permBtn .long { display: none; }
   .permBtn .short { display: inline; }
@@ -1072,7 +1081,10 @@ input.sbRename { flex: 1; min-width: 0; font: inherit; padding: 3px 7px; border-
 .chinMenu .warn .mIcon { color: #c9901a; }
 .chinMenu .mCheck { width: 15px; height: 15px; color: var(--accent); visibility: hidden; flex-shrink: 0; }
 .chinMenu [aria-checked="true"] .mCheck { visibility: visible; }
-.chinMenu kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.chinMenu kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; white-space: nowrap; flex-shrink: 0; }
+.modelMenu { min-width: 330px; }
+/* key hints mean nothing on touch */
+@media (pointer: coarse) { .chinMenu kbd { display: none; } }
 .chinMenu .mBadge { font-size: 11px; color: var(--muted); background: var(--panel2); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
 .chinMenu .moreModels span { flex: 1; }
 .chinMenu .moreModels svg { width: 14px; height: 14px; color: var(--muted); transition: transform .15s; }

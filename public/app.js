@@ -1215,7 +1215,7 @@ $('#replyBar').addEventListener('submit', async (e) => {
   if (state.pending && !state.pending.done) {
     if (!text && !readyFiles('reply').length) return stopPending(); // empty box: the button is Stop
     if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
-    return queueSend(state.pending, text);
+    return steerSend(state.pending, text); // Enter: into the running reply (Ctrl+Enter queues it)
   }
   if (state.newChat) return startNewChat(text);
   if (state.editing && state.editing.sid === state.chat?.session_id) return startEdit(text);
@@ -1308,14 +1308,14 @@ function setReplyBusy(busy) {
   setReplyPlaceholder();
   renderHeaderExtras(); // the header's working spinner
 }
-// While Claude works: an empty box makes the button Stop; with text it sends (queues) it.
+// While Claude works: an empty box makes the button Stop; with text it sends it into the running reply.
 function updateSendButton() {
   const send = $('#replyBar .send');
   const stop = !!state.replyBusy && !$('#reply').value.trim() && !readyFiles('reply').length;
   send.classList.toggle('stop', stop);
   send.innerHTML = `<svg><use href="#i-${stop ? 'stop' : 'send'}"/></svg>`;
-  send.setAttribute('aria-label', stop ? 'Stop' : state.replyBusy ? 'Queue for later' : 'Send');
-  send.title = stop ? 'Stop (Esc)' : state.replyBusy ? 'Queue for later (Enter)' : '';
+  send.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+  send.title = stop ? 'Stop (Esc)' : state.replyBusy ? 'Send now: Claude reads it at its next step (Enter). Ctrl+Enter queues it for later.' : '';
 }
 
 let pendingRaf = 0;
@@ -1339,7 +1339,7 @@ function drawPending(scroll) {
     el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
-        ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
+        ${steeredReplyHTML(r, !p.done)}
         ${p.done && !p.relayed ? '' : p.done || p.relayed || r.relay ? `<div class="pendingStatus">${esc(p.status || '')}</div>` : workingLineHTML(p)}
       </div>`;
     drawPrompts();
@@ -1348,11 +1348,31 @@ function drawPending(scroll) {
   });
 }
 
+// The reply so far, with the messages you sent into it shown where Claude read them
+// (ones it hasn't read yet wait at the bottom).
+function steeredReplyHTML(r, live) {
+  const steers = r.steers || [];
+  if (!steers.length) return msgHTML({ ...r, role: 'assistant', _live: live });
+  const bubble = (x) => `</div><div class="entry user steered"><div class="who"><span>You · from ChatLens${x.at == null ? ' · Claude reads this at its next step' : ''}</span></div><div class="body">${esc(x.text)}</div></div><div class="entry assistant pending">`;
+  let html = '', from = 0, toolFrom = 0;
+  for (const x of steers.filter((y) => y.at != null)) {
+    const part = { ...r, role: 'assistant', _live: false, text: r.text.slice(from, x.at), tools: r.tools.slice(toolFrom, x.toolsAt).map((t) => ({ ...t, at: Math.max(0, t.at - from) })), steers: null, error: null, prompts: null, cost_usd: null, duration_ms: null };
+    if (part.text || part.tools.length) html += msgHTML(part);
+    html += bubble(x);
+    from = x.at; toolFrom = x.toolsAt;
+  }
+  html += msgHTML({ ...r, role: 'assistant', _live: live, text: r.text.slice(from), tools: r.tools.slice(toolFrom).map((t) => ({ ...t, at: Math.max(0, t.at - from) })) });
+  for (const x of steers.filter((y) => y.at == null)) html += bubble(x);
+  return html;
+}
+
 function finishPending(p = state.pending) {
   if (!p) return;
   p.done = true;
   p.reply._live = false;
   p.reply.tools.forEach((t) => (t.done = true));
+  // Messages sent into the reply that Claude never read are first in the queue now (the server put them back).
+  if (p.reply.steerBack?.length) { p.queued.unshift(...p.reply.steerBack.map((text) => ({ text, files: [] }))); p.reply.steers = (p.reply.steers || []).filter((x) => x.at != null); }
   if (p.queued?.length) return advanceQueue(p); // a message you sent meanwhile goes in now
   turnFinished(p);
   // Swap in the real entries once the chat's transcript has them (an error stays until the next send).
@@ -1376,7 +1396,7 @@ function settlePending() {
   // Every message sent from here (queued ones too) must be in the transcript, with a reply after the last.
   const users = fresh.filter((e) => e.role === 'user' && !e.meta && !e.dead);
   const caughtUp = p.relayed ? fresh.some((e) => e.role === 'user' && e.from)
-    : users.length >= (p.history?.length || 0) + 1 && fresh.slice(fresh.indexOf(users.at(-1))).some((e) => e.role === 'assistant' && e.text);
+    : users.length >= [...(p.history || []).map((h) => h.reply), p.reply].reduce((n, r) => n + 1 + (r.steers || []).filter((x) => x.at != null).length, 0) && fresh.slice(fresh.indexOf(users.at(-1))).some((e) => e.role === 'assistant' && e.text);
   if (caughtUp || Date.now() > (p.waitUntil || 0)) {
     state.pending = null;
     if (pendingRaf) { cancelAnimationFrame(pendingRaf); pendingRaf = 0; }
@@ -1601,7 +1621,7 @@ $('#composer').addEventListener('submit', async (e) => {
 
 // ---- following a turn: survives dropped connections, locked screens, reloads ----
 function applyEvent(conv, reply, ev, d, status = setStatus) {
-  if (ev === 'conversation') { conv.id = d.id; conv.title = d.title; }
+  if (ev === 'conversation') { conv.id = d.id; conv.title = d.title; if (d.turn) reply.turn = d.turn; }
   else if (ev === 'delta') { reply.text += d.text; status('Writing…'); }
   else if (ev === 'text_start') { if (reply.text && !reply.text.endsWith('\n\n')) reply.text += '\n\n'; }
   else if (ev === 'tool') { reply.tools.push({ id: d.id, name: d.name, input: d.input, at: reply.text.length }); status(`Using ${TOOL_LABEL[d.name] || d.name}…`); }
@@ -1616,6 +1636,11 @@ function applyEvent(conv, reply, ev, d, status = setStatus) {
   else if (ev === 'prompt') { (reply.prompts ||= []).push(d); status(d.kind === 'question' ? 'Claude is asking you something…' : d.kind === 'plan' ? 'Claude has a plan for you to review…' : 'Waiting for your OK…'); }
   else if (ev === 'prompt_closed') reply.prompts = (reply.prompts || []).filter((x) => x.id !== d.id);
   else if (ev === 'mode') modeChanged(reply, d.mode);
+  // Messages you sent into this reply: drawn where Claude read them (at its next step).
+  else if (ev === 'steer') (reply.steers ||= []).push({ text: d.text });
+  else if (ev === 'steer_taken') { const x = reply.steers?.[d.n - 1]; if (x) Object.assign(x, { at: reply.text.length, toolsAt: reply.tools.length }); }
+  else if (ev === 'steer_back') reply.steerBack = d.texts || [];
+  else if (ev === 'notice') sbToast(d.text);
 }
 // The machine the chats live on (its hostname, reported by the server).
 function PC() { return state.byId?.get(state.chat?.session_id)?.pc_name || state.pcName || 'your PC'; }
@@ -2453,7 +2478,7 @@ async function resumeInline(sessionId) {
   let conv;
   try { conv = await api(`/api/conversations/${run.id}`); } catch { return; }
   if (!conv.running || state.pending || state.chat?.session_id !== sessionId) return;
-  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
+  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user' && !m.steered);
   const text = lastUser?.text || '';
   // If the PC already wrote your message into the chat, the inline view starts there.
   const ents = state.chat.entries;
@@ -2885,8 +2910,8 @@ function saveChatSettings(sid) {
 
 
 // ---------------- sending while Claude works ----------------
-// Like the desktop app: a message sent while this chat's reply is running waits its
-// turn. The server keeps the queue, so it goes in even if this page is closed.
+// Like the desktop app: Enter sends a message into the running reply; Ctrl+Enter queues it to
+// go in after the reply. The server keeps the queue, so it goes in even if this page is closed.
 $('#reply').addEventListener('input', updateSendButton);
 async function queueSend(p, text) {
   const files = takeFiles('reply');
@@ -2910,21 +2935,40 @@ async function queueSend(p, text) {
   p.queued.unshift({ text, files, response: r });
   if (p.done) advanceQueue(p);
 }
+// Enter while Claude works: the message goes into the running reply (Claude reads it at its
+// next step), as in the desktop app. When the reply can't take it, the server queues it.
+async function steerSend(p, text) {
+  if (readyFiles('reply').length) return queueSend(p, text); // attachments wait for the next reply
+  $('#reply').value = ''; autoGrow($('#reply')); updateSendButton();
+  let j;
+  try { j = await api('/api/steer', { method: 'POST', body: JSON.stringify({ prompt: text, conversation_id: p.conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, fast: fastOn() || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', add_to_desktop: ls.get('addToDesktop', true) }) }); } catch (err) { $('#reply').value = text; autoGrow($('#reply')); updateSendButton(); return replyNotice(`Could not send: ${esc(err.message)}`); }
+  if (j.queued) { p.queued.push({ text, files: [] }); drawPending(true); } // the reply couldn't take it: it goes in next
+  // steered: the reply's event stream draws it
+}
 // The running reply ended and a queued message goes in next: keep the finished turn in
 // view and follow the new one.
 async function advanceQueue(p) {
-  const next = p.queued.shift();
+  let next = p.queued[0];
   p.history.push({ text: p.text, reply: p.reply, files: p.files });
+  const prevTurn = p.reply.turn;
   Object.assign(p, { text: next.text, files: next.files, reply: { role: 'assistant', text: '', tools: [], _live: true }, done: false, status: 'Sending your next message…' });
   if (state.chat?.session_id === p.sessionId) { setReplyBusy(true); drawPending(true); }
   let res = next.response || null;
-  if (!res) {
-    // the server starts it a moment after the last reply ends
+  if (res) p.queued.shift();
+  else {
+    // The server starts the head of its queue a moment after the last reply ends: wait for that
+    // new turn and show the message it really took (the server's queue is the one that counts).
+    let c = null;
     for (let i = 0; i < 60; i++) {
-      const c = await api(`/api/conversations/${p.conv.id}`).catch(() => null);
-      if (c?.running) break;
+      c = await api(`/api/conversations/${p.conv.id}`).catch(() => null);
+      if (c?.running && c.turn !== prevTurn) break;
       await new Promise((r) => setTimeout(r, 500));
     }
+    const took = c && [...c.messages].reverse().find((m) => m.role === 'user' && !m.steered);
+    const k = took ? p.queued.findIndex((q) => !q.response && q.text === took.text) : -1;
+    next = p.queued.splice(k >= 0 ? k : 0, 1)[0] || next;
+    if (took) Object.assign(p, { text: took.text, files: next.files });
+    drawPending();
   }
   follow(p.conv, p.reply, res, {
     inline: true,
@@ -3188,14 +3232,19 @@ function markLastReply() {
 new MutationObserver(() => markLastReply()).observe($('#transcript'), { childList: true });
 
 // ---------------- the / menu (Claude Code's commands and your skills) ----------------
-const CMD_HELP = { compact: 'Summarize the conversation to free up context', clear: 'Start the conversation over', context: 'Show how full the context window is', cost: 'Show usage for this session', usage: 'Show plan usage limits', model: 'Show or change the model', init: 'Write a CLAUDE.md for this project', review: 'Review a pull request', 'security-review': 'Review the pending changes for security issues', rename: 'Rename this chat', recap: 'Recap the session', insights: 'Insights about your sessions', effort: 'Show or change effort', doctor: 'Check the Claude Code install', 'code-review': 'Review the current diff for bugs', simplify: 'Clean up the changed code', schedule: 'Schedule a cloud agent', loop: 'Run something on an interval', goal: 'Set a goal for the session', autocompact: 'Auto-compact settings' };
+const CMD_HELP = { 'add-dir': 'Add a folder Claude may work in', agents: 'Manage custom agents', hooks: 'Show the configured hooks', mcp: 'Show the MCP servers', permissions: 'Show the permission rules', 'release-notes': 'What changed in Claude Code', export: 'Export the conversation', compact: 'Summarize the conversation to free up context', clear: 'Start the conversation over', context: 'Show how full the context window is', cost: 'Show usage for this session', usage: 'Show plan usage limits', model: 'Show or change the model', init: 'Write a CLAUDE.md for this project', review: 'Review a pull request', 'security-review': 'Review the pending changes for security issues', rename: 'Rename this chat', recap: 'Recap the session', insights: 'Insights about your sessions', effort: 'Show or change effort', doctor: 'Check the Claude Code install', 'code-review': 'Review the current diff for bugs', simplify: 'Clean up the changed code', schedule: 'Schedule a cloud agent', loop: 'Run something on an interval', goal: 'Set a goal for the session', autocompact: 'Auto-compact settings' };
 function slashItems() {
   const v = $('#reply').value;
   if (!v.startsWith('/') || /\s/.test(v) || !state.chat) return [];
   state.commands = state.commands || [];
   const q = v.slice(1).toLowerCase();
-  return [...new Set([...LOCAL_CMDS, ...state.commands])].filter((c) => c.toLowerCase().includes(q)).sort((a, b) => (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 12);
+  // Commands first, then skills (as the desktop app's menu sections), best matches first in each.
+  return [...new Set([...LOCAL_CMDS, ...state.commands])].filter((c) => c.toLowerCase().includes(q))
+    .sort((a, b) => (isSkill(a) - isSkill(b)) || (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 40);
 }
+// Claude Code's own commands; everything else in its list is a skill or a plugin's command.
+const BUILTIN_CMDS = new Set(['add-dir', 'advisor', 'agents', 'autocompact', 'bashes', 'clear', 'compact', 'config', 'context', 'cost', 'doctor', 'effort', 'export', 'fast', 'goal', 'hooks', 'ide', 'init', 'insights', 'mcp', 'model', 'permissions', 'plan', 'pr-comments', 'recap', 'release-notes', 'rename', 'resume', 'review', 'security-review', 'statusline', 'usage']);
+const isSkill = (c) => !(BUILTIN_CMDS.has(c) || LOCAL_CMDS.includes(c));
 let slashSel = 0;
 function drawSlash() {
   let m = $('#slashMenu');
@@ -3203,7 +3252,9 @@ function drawSlash() {
   if (!items.length) { m?.remove(); return; }
   if (!m) { m = document.createElement('div'); m.id = 'slashMenu'; m.className = 'slashMenu'; $('#replyBar .composerBox').before(m); }
   slashSel = Math.min(slashSel, items.length - 1);
-  m.innerHTML = items.map((c, k) => `<button type="button" class="${k === slashSel ? 'on' : ''}" data-cmd="${esc(c)}"><b>/${esc(c)}</b><span>${esc(CMD_HELP[c] || (c.includes(':') ? 'Skill' : ''))}</span></button>`).join('');
+  m.innerHTML = items.map((c, k) => (k === 0 || isSkill(c) !== isSkill(items[k - 1]) ? `<div class="slashHead">${isSkill(c) ? 'Skills' : 'Commands'}</div>` : '')
+    + `<button type="button" class="${k === slashSel ? 'on' : ''}" data-cmd="${esc(c)}"><b>/${esc(c)}</b><span>${esc(CMD_HELP[c] || '')}</span></button>`).join('');
+  m.querySelector('button.on')?.scrollIntoView({ block: 'nearest' });
 }
 function pickSlash(c) { $('#reply').value = '/' + c + ' '; $('#slashMenu')?.remove(); autoGrow($('#reply')); updateSendButton(); $('#reply').focus(); }
 $('#reply').addEventListener('input', () => { slashSel = 0; drawSlash(); });
@@ -4018,12 +4069,12 @@ document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMsg
 $('#transcript').addEventListener('scroll', closeMsgMenu, { passive: true });
 
 // ---- Settings: Summary and next steps, Default transcript view, Transcript width ----
-function applyWidth() { document.body.dataset.twidth = ls.get('transcriptWidth', 'medium'); }
+function applyWidth() { document.body.dataset.twidth = ls.get('transcriptWidth', 'narrow'); }
 applyWidth();
 syncViewUI();
 $('#setNextSteps').checked = nextStepsOn();
 $('#setView').value = defaultView();
-$('#setWidth').value = ls.get('transcriptWidth', 'medium');
+$('#setWidth').value = ls.get('transcriptWidth', 'narrow');
 $('#setNextSteps').addEventListener('change', (e) => { ls.set('nextSteps', e.target.checked); rerenderTranscript(); renderTurnBox(); });
 $('#setView').addEventListener('change', (e) => { ls.set('transcriptView', e.target.value); syncViewUI(); rerenderTranscript(); });
 $('#setWidth').addEventListener('change', (e) => { ls.set('transcriptWidth', e.target.value); applyWidth(); });
