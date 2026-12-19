@@ -272,7 +272,7 @@ function scrollToBottom() {
 // An entry becomes up to two elements: e<i> (words, cards) and e<i>t (its tool calls).
 const PLAN_TOOL = 'mcp__ccd_turn__update_plan';
 const isPlanTool = (t) => t.name === PLAN_TOOL || t.name === 'TodoWrite';
-const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t));
+const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t) && !isCardTool(t));
 function buildEntry(e, prefix = 'e', sid = '') {
   const frag = document.createDocumentFragment();
   if (e.dead) return frag; // replaced by an edit or rewind
@@ -280,7 +280,8 @@ function buildEntry(e, prefix = 'e', sid = '') {
   div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}${e.from ? ' relayed' : ''}`;
   div.id = prefix + e.i;
   if (e.ts) div.title = fmtDate(e.ts);
-  if (e.role === 'summary') { div.classList.add('act'); div.dataset.kind = 'compact'; }
+  if (e.role === 'summary') { div.classList.add('statusEntry'); div.dataset.kind = 'compact'; }
+  if (isStopNote(e)) div.classList.add('statusEntry', 'stopNote');
   if (e.role === 'tool') {
     div.classList.add('act');
     if (e._plumb || plumbing(e)) div.classList.add('hidden');
@@ -288,12 +289,14 @@ function buildEntry(e, prefix = 'e', sid = '') {
   div.innerHTML = entryHTML(e, prefix, sid);
   if (e.role === 'assistant') {
     const tools = actTools(e);
-    if (!div.querySelector('.body > *, .decCard, .planCard, .err')) div.classList.add('hidden');
+    // Only thinking in it: shown in the Thinking and Verbose views.
+    if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard, .think')) div.classList.add('hidden');
+    else if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard') && !showThinking()) div.classList.add('hidden');
     if (tools.length) {
       const act = document.createElement('div');
       act.className = 'entry act calls';
       act.id = prefix + e.i + 't';
-      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input), t.push ? 1 : 0]));
+      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input), t.push ? 1 : 0, toolDesc(t)]));
       const stats = tools.filter((t) => t.stat).map((t) => ({ ...t.stat, name: t.name, i: e.i, k: e.tools.indexOf(t) }));
       if (stats.length) { act.dataset.stats = JSON.stringify(stats); act.dataset.sid = sid; }
       act.innerHTML = tools.map((t) => `<details class="tool"><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('');
@@ -318,69 +321,92 @@ function plumbing(e) {
   if (e.role !== 'tool' || !e.toolUseId || !state.chat) return false;
   const c = state.chat;
   if (!c._decIds || c._decIdsLen !== c.entries.length) {
-    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q || isPlanTool(t)).map((t) => t.id)));
+    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q || isPlanTool(t) || isCardTool(t)).map((t) => t.id)));
     c._decIdsLen = c.entries.length;
   }
   return c._decIds.has(e.toolUseId);
 }
 const toolName = (n) => (n.startsWith('mcp__') ? n.split('__').slice(2).join(' ').replace(/_/g, ' ') : n);
 const baseName = (s) => String(s || '').split(/[\\/]/).filter(Boolean).pop() || s;
-// "Read app.js, ran 3 commands, edited 2 files"
-function activityLabel(calls, results, errors, compacts = 0) {
-  const n = {}, first = {};
-  const kind = (name, label) => {
-    if (/^(Read|NotebookRead)$/.test(name)) return 'read';
-    if (/^(Bash|PowerShell)$/.test(name) && /\bgit\b[^\n|;&]*\bpush\b/.test(label)) return 'push';
-    if (/^(BashOutput|TaskOutput)$/.test(name)) return 'bg';
-    if (/^(Bash|PowerShell|KillShell)$/.test(name)) return 'cmd';
-    if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(name)) return 'edit';
-    if (/^(Grep|Glob|LS)$/.test(name)) return 'search';
-    if (/^(WebFetch|WebSearch)$/.test(name) || /__(navigate|get_page_text|read_page|computer|find|browser_batch|javascript_tool|form_input|tabs_\w+|resize_window|preview_\w+|read_console_messages|read_network_requests|file_upload)$/.test(name)) return 'web';
-    if (/^(Agent|Task)$/.test(name)) return 'agent';
-    if (/^(ToolSearch|TaskStop)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
-    return 'other';
-  };
-  for (const [name, label = '', push] of calls) { const k = push ? 'push' : kind(name, label); n[k] = (n[k] || 0) + 1; first[k] ??= [name, label]; }
-  const parts = [];
-  const one = (k, single, many) => { if (n[k]) parts.push(n[k] === 1 ? single(first[k]) : many(n[k])); };
-  one('push', () => 'pushed', () => 'pushed');
-  if (compacts) parts.push('compacted the session');
-  one('read', ([, l]) => `read ${baseName(l)}`, (c) => `read ${c} files`);
-  one('cmd', () => 'ran a command', (c) => `ran ${c} commands`);
-  one('edit', ([, l]) => `edited ${baseName(l)}`, (c) => `edited ${c} files`);
-  one('search', () => 'searched', (c) => `searched ${c} times`);
-  one('web', () => 'used the browser', (c) => `${c} browser steps`);
-  one('agent', () => 'ran an agent', (c) => `ran ${c} agents`);
-  one('bg', () => 'checked a background command', (c) => `checked background commands ${c} times`);
-  one('other', ([name]) => `used ${toolName(name)}`, (c) => `${c} other tools`);
-  if (!parts.length) parts.push(results ? `${results} tool result${results > 1 ? 's' : ''}` : 'worked');
-  if (errors) parts.push(`${errors} failed`);
-  const s = parts.join(', ');
-  return s[0].toUpperCase() + s.slice(1);
+// The desktop app's roll-up line: "Read 3 files, Edited a file, Ran 2 commands and 4 more actions".
+// Phrases come in the order Claude first did them; at most 3, the rest are counted.
+const ROLLUP = {
+  read: ['Read a file', 'Read {n} files'], create: ['Created a file', 'Created {n} files'], edit: ['Edited a file', 'Edited {n} files'],
+  glob: ['Looked for files'], grep: ['Searched files'], websearch: ['Searched the web'], page: ['Read a page', 'Read {n} pages'],
+  code: ['Ran code', 'Ran code {n} times'], cmd: ['Ran a command', 'Ran {n} commands'], agent: ['Ran an agent', 'Ran {n} agents'],
+  notebook: ['Edited a notebook', 'Edited {n} notebooks'], skill: ['Loaded a skill', 'Loaded {n} skills'], browser: ['Used the browser'],
+  plan: ['Updated the plan'], tasks: ['Updated tasks'], stop: ['Stopped a command', 'Stopped {n} commands'], tools: ['Loaded tools'],
+  chrome: ['Used Claude in Chrome', 'Used Claude in Chrome ({n} actions)'],
+};
+function rollupKind(name) {
+  if (/^(Read|NotebookRead)$/.test(name)) return 'read';
+  if (name === 'Write') return 'create';
+  if (/^(Edit|MultiEdit)$/.test(name)) return 'edit';
+  if (name === 'NotebookEdit') return 'notebook';
+  if (/^(Glob|LS)$/.test(name)) return 'glob';
+  if (name === 'Grep') return 'grep';
+  if (name === 'WebSearch') return 'websearch';
+  if (name === 'WebFetch') return 'page';
+  if (/^(Bash|PowerShell|BashOutput|TaskOutput)$/.test(name)) return 'cmd';
+  if (/^(KillShell|TaskStop)$/.test(name)) return 'stop';
+  if (/^(Agent|Task)$/.test(name)) return 'agent';
+  if (name === 'Skill') return 'skill';
+  if (name === 'ToolSearch') return 'tools';
+  if (/^(TodoWrite|mcp__ccd_turn__update_plan)$/.test(name)) return 'plan';
+  if (/^Task(Create|Update|List|Get)$/.test(name)) return 'tasks';
+  if (/^mcp__claude-in-chrome__/.test(name)) return 'chrome';
+  if (/^mcp__(Claude_Browser|Claude_Preview|playwright)\w*__|__preview_\w+$/.test(name)) return 'browser';
+  if (/__(code_execution|repl|run_code)$/.test(name)) return 'code';
+  // Drawn on their own (cards, chapter headings), not counted here.
+  if (/^(AskUserQuestion|ExitPlanMode|EnterPlanMode)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
+  return 'other';
+}
+// calls: [name, label, push, description][]; resultEls: the tool-result elements of the stretch.
+function activityLabel(calls, resultEls = []) {
+  const n = new Map(), others = new Map();
+  for (const [name] of calls) {
+    const k = rollupKind(name);
+    if (k === 'skip') continue;
+    if (k === 'other') others.set(name, (others.get(name) || 0) + 1);
+    else n.set(k, (n.get(k) || 0) + 1);
+  }
+  const phrases = [...n].map(([k, c]) => (c === 1 || !ROLLUP[k][1] ? ROLLUP[k][0] : ROLLUP[k][1].replace('{n}', c)));
+  const otherCount = [...others.values()].reduce((a, b) => a + b, 0);
+  let more = [...n.values()].slice(3).reduce((a, b) => a + b, 0) + otherCount;
+  let s = phrases.slice(0, 3).join(', ');
+  if (!s && otherCount) { s = others.size === 1 ? `Used ${toolName([...others.keys()][0])}` : `Used ${otherCount} tools`; more = 0; }
+  if (more) s += `${s ? ' and ' : ''}${more} more action${more === 1 ? '' : 's'}`;
+  const blocked = resultEls.filter((el) => /^(Permission to use .* (has been|was) denied|The user doesn't want to proceed|.*blocked by (a )?hook)/i.test(el.querySelector('pre')?.textContent || '')).length;
+  const failed = resultEls.filter((el) => el.querySelector('details.err')).length - blocked;
+  const outcomes = [failed > 0 && `${failed} failed`, blocked && `${blocked} blocked`].filter(Boolean).join(', ');
+  if (!s) return outcomes; // nothing worth a line (a chapter mark, say)
+  return outcomes ? `${s}, ${outcomes}` : s;
 }
 // Fold each stretch of tool calls and results into one summary line.
 function regroup() {
   const t = $('#transcript');
-  t.querySelectorAll(':scope > .actSum').forEach((x) => x.remove());
+  t.querySelectorAll(':scope > .actSum, :scope > .tMark').forEach((x) => x.remove());
   // Footers are kept when unchanged, so an open diff stays open across refreshes.
   const oldEnds = new Map([...t.querySelectorAll(':scope > .turnEnd')].map((x) => { x.remove(); return [x.dataset.sig, x]; }));
-  const expandAll = $('#showTools').checked;
+  const expandAll = viewMode() === 'verbose';
+  applyFocusView(t);
   let run = [];
   const flush = () => {
     const shown = run.filter((el) => !el.classList.contains('hidden'));
     if (shown.length) {
       const calls = shown.flatMap((el) => (el.dataset.tools ? JSON.parse(el.dataset.tools) : []));
       const results = shown.filter((el) => el.classList.contains('tool'));
-      const compacts = shown.filter((el) => el.dataset.kind === 'compact').length;
-      const errors = results.filter((el) => el.querySelector('details.err')).length;
       const key = shown[0].id;
       const open = expandAll || state.openActs?.has(key);
-      const b = document.createElement('button');
-      b.className = 'actSum' + (open ? ' open' : '');
-      b.dataset.key = key;
-      b.innerHTML = `<span>${esc(activityLabel(calls, results.length, errors, compacts))}</span><svg><use href="#i-down"/></svg>`;
-      t.insertBefore(b, shown[0]);
-      for (const el of shown) el.classList.toggle('folded', !open);
+      const label = runLabel(shown, calls, results);
+      if (label) {
+        const b = document.createElement('button');
+        b.className = 'actSum' + (open ? ' open' : '') + (label.live ? ' live' : '');
+        b.dataset.key = key;
+        b.innerHTML = `<span>${esc(label.text)}</span><svg><use href="#i-down"/></svg>`;
+        t.insertBefore(b, shown[0]);
+      }
+      for (const el of shown) el.classList.toggle('folded', label ? !open : !expandAll);
     }
     run = [];
   };
@@ -407,6 +433,7 @@ function regroup() {
     el.querySelectorAll('.askData[data-ask]').forEach((a) => asks.push(a));
   }
   endTurn(null);
+  placeTranscriptMarks(t);
 }
 function turnEndEl(edits, asks) {
   const el = document.createElement('div');
@@ -618,6 +645,7 @@ async function tail() {
       const t = $('#transcript');
       const allShown = state.rendered >= chat.entries.length;
       const stick = allShown && t.scrollTop + t.clientHeight > t.scrollHeight - 160;
+      if (!stick && r.total > chat.entries.length) showNewMessagesPill();
       chat.entries.splice(r.start, Infinity, ...r.entries);
       chat.updated = r.updated;
       const redrawFrom = Math.max(r.start, state.first || 0);
@@ -647,7 +675,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 $('#subagent').addEventListener('change', (e) => { location.hash = `#/chat/${state.chat.session_id}${e.target.value ? '/sub/' + e.target.value : ''}`; });
 
 function visible(e) {
-  if (e.role === 'user' && e.meta && !$('#showMeta').checked) return false;
+  if (e.role === 'user' && e.meta && viewMode() !== 'verbose') return false;
   return true;
 }
 
@@ -668,8 +696,9 @@ function entryHTML(e, prefix = 'e', sid = '') {
     return `<details class="tool result ${e.isError ? 'err' : ''}"><summary>${e.isError ? 'Error: ' : ''}${esc((e.text || '').slice(0, 160)) || '(no output)'}</summary><pre>${esc(e.text)}</pre>${e.more ? `<button class="more" data-full="${e.i}">Load full output</button>` : ''}</details>`;
   }
   if (e.role === 'assistant') {
-    const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('');
-    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
+    if (e.error) return turnErrorHTML(e);
+    const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + sessionCardsHTML(e, sid);
+    return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
@@ -677,8 +706,9 @@ function entryHTML(e, prefix = 'e', sid = '') {
     const names = list.split('\n').map((l) => /^- (.+?) \(/.exec(l)?.[1]).filter(Boolean).map((p) => ({ name: p.split(/[\\/]/).pop() }));
     return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
-  if (e.role === 'summary') return `<details class="tool compactSum"><summary>Compacted the session</summary><div class="body">${md(e.text)}</div></details>`;
-  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork: a new chat from before this message" aria-label="Fork"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to before this message" aria-label="Rewind"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit" aria-label="Edit"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
+  if (e.role === 'summary') return compactRowHTML(e);
+  if (isStopNote(e)) return '<div class="statusRow">You stopped Claude\'s response</div>';
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.edited ? `<div class="editedMark" title="${esc(fmtDate(e.ts))}">(edited)</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork: a new chat from before this message" aria-label="Fork"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to before this message" aria-label="Rewind"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit" aria-label="Edit"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 // Pick the most telling field of a tool input for the one-line header.
@@ -745,17 +775,20 @@ $('#transcript').addEventListener('click', async (ev) => {
   [document.getElementById('e' + i), document.getElementById('e' + i + 't')].forEach((el) => el?.querySelectorAll('details').forEach((d) => (d.open = true)));
 });
 
-$('#showTools').addEventListener('change', () => { if (state.chat) { state.openActs = new Set(); regroup(); } });
-['#showMeta'].forEach((s) => $(s).addEventListener('change', () => {
+// Redraw what's on screen (after the transcript view changes).
+function rerenderTranscript() {
   if (!state.chat) return;
-  const top = $('#transcript').scrollTop, from = state.first || 0, to = state.rendered;
+  const t0 = $('#transcript'), atEnd = t0.scrollTop + t0.clientHeight > t0.scrollHeight - 160;
+  const top = atEnd ? Infinity : t0.scrollTop, from = state.first || 0, to = state.rendered;
   $('#transcript').innerHTML = '';
   state.chat._partsShown = 0;
   state.first = state.rendered = from;
+  state.openActs = new Set();
   renderMore(to);
   addLoadEarlier();
+  if (state.pending) drawPending();
   $('#transcript').scrollTop = top;
-}));
+}
 
 // find in chat (uses the server search scoped to this chat, so it covers unrendered entries)
 let findTimer;
@@ -997,7 +1030,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
 
 function stopPending() {
   const p = state.pending;
-  if (p?.conv?.id) api('/api/stop', { method: 'POST', body: JSON.stringify({ conversation_id: p.conv.id }) });
+  if (p?.conv?.id) { p.stopping = true; drawPending(); api('/api/stop', { method: 'POST', body: JSON.stringify({ conversation_id: p.conv.id }) }); }
 }
 
 function setReplyBusy(busy) {
@@ -1038,7 +1071,7 @@ function drawPending(scroll) {
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
         ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
-        ${p.done && !p.relayed ? '' : `<div class="pendingStatus">${esc(p.status || '')}</div>`}
+        ${p.done && !p.relayed ? '' : p.done || p.relayed || r.relay ? `<div class="pendingStatus">${esc(p.status || '')}</div>` : workingLineHTML(p)}
       </div>` + queued;
     if (stick) t.scrollTop = t.scrollHeight;
   });
@@ -1302,6 +1335,8 @@ function applyEvent(conv, reply, ev, d, status = setStatus) {
   else if (ev === 'tool') { reply.tools.push({ id: d.id, name: d.name, input: d.input, at: reply.text.length }); status(`Using ${TOOL_LABEL[d.name] || d.name}…`); }
   else if (ev === 'tool_result') { const t = reply.tools.find((x) => x.id === d.id); if (t) Object.assign(t, { preview: d.preview, is_error: d.is_error, length: d.length, done: true }); }
   else if (ev === 'status') status(d.text);
+  else if (ev === 'tokens') reply.tokens = d.n;
+  else if (ev === 'thinking') { reply.thinking = d.on; if (!d.on && d.ms) reply.thoughtMs = (reply.thoughtMs || 0) + d.ms; }
   else if (ev === 'relay') { reply.relay = d; if (d.ok) status(d.status === 'busy' ? 'Delivered. Claude in the desktop app is finishing something first…' : 'Delivered to the desktop app. Claude is answering there…'); }
   else if (ev === 'done') { reply.cost_usd = d.cost_usd; reply.duration_ms = d.duration_ms; if (d.error) reply.error = d.error; }
   else if (ev === 'error') reply.error = d.message;
@@ -1615,10 +1650,19 @@ document.querySelectorAll('.openSettings').forEach((b) => b.addEventListener('cl
 // AskUserQuestion and the desktop app's next-step box (wrap_up) are drawn as
 // cards. Answering one continues the chat on the PC *as you*, because these are
 // decisions (a relayed message can't approve anything).
+// The desktop app's built-in next-step chips: their labels and the exact prompts they send.
 const APP_ACTION_TEXT = {
-  commit: 'Commit the changes.', create_pr: 'Create a pull request.', merge: 'Merge it.', verify: 'Verify it.',
-  fix_ci: 'Fix the failing CI.', address_comments: 'Address the review comments.', resolve_conflicts: 'Resolve the merge conflicts.',
-  archive: 'Archive this session.', new_session: 'Start a new session for this.',
+  commit: 'Commit the working tree changes with a sensible message.',
+  create_pr: 'Create a pull request for these changes.',
+  resolve_conflicts: 'Find out which base branch this branch merges into, merge it in, and resolve the conflicts.',
+  fix_ci: 'CI is failing on the PR. Find out why, fix it, and push.',
+  address_comments: 'Address the open review comments on the PR, then push the changes.',
+  merge: 'Merge the PR.',
+  verify: 'Verify the changes you made actually work.',
+};
+const APP_ACTION_LABEL = {
+  commit: 'Commit', create_pr: 'Create PR', resolve_conflicts: 'Fix merge conflicts', fix_ci: 'Fix CI', address_comments: 'Address comments',
+  merge: 'Merge it', verify: 'Verify the changes', archive: 'Archive session', new_session: 'New session',
 };
 const decided = new Set(); // tool ids answered from this page
 
@@ -1673,9 +1717,10 @@ function decisionHTML(e, t, where = 'inline') {
     if (!q.recap && !q.ask && !acts.length) return '';
     const open = !userSince && canAct && !!(q.ask || acts.length);
     if (where !== 'dock') {
-      if (open) return `<span class="askData" data-dec-entry="${e.i}" data-dec-tool="${esc(t.id)}"></span>`;
+      // Open: it's in the turn box above the reply box (unless "Summary and next steps" is off).
+      if (open && nextStepsOn() && !ls.get('dismissedNext', []).includes(t.id)) return `<span class="askData" data-dec-entry="${e.i}" data-dec-tool="${esc(t.id)}"></span>`;
       if (!q.ask) return '';
-      const labels = acts.map((a) => a.label || (a.action ? a.action.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'OK'));
+      const labels = acts.map(chipLabel);
       return `<span class="askData" data-ask="${esc(q.ask)}" data-recap="${esc(q.recap || '')}" data-acts="${esc(JSON.stringify(labels))}"></span>`;
     }
     if (!open) return '';
@@ -1720,23 +1765,14 @@ function currentPlan(ents) {
 function updateDock() {
   const t = $('#transcript');
   t.querySelector('#decDock')?.remove();
-  t.querySelector('#livePlan')?.remove();
-  const busy = state.chat && state.byId?.get(state.chat.session_id)?.live?.status === 'busy';
-  const plan = busy && !state.chat.subagent && state.rendered >= state.chat.entries.length && currentPlan(state.chat.entries);
-  if (plan) {
-    const lp = document.createElement('div');
-    lp.id = 'livePlan'; lp.className = 'entry assistant';
-    lp.innerHTML = `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`;
-    const pend = t.querySelector('#pendingTurn');
-    if (pend) t.insertBefore(lp, pend); else t.appendChild(lp);
-  }
+  renderTurnBox(); // the plan and the next-step box sit above the reply box
   const ents = state.chat?.entries || [];
   if (!state.chat || state.rendered < ents.length) return; // only once the end is on screen
   let html = '';
   for (let k = ents.length - 1; k >= Math.max(0, ents.length - 80) && !html; k--) {
     const e = ents[k];
     if (e.role === 'user' && !e.meta) break; // you've replied since: nothing is waiting
-    for (const tool of e.tools || []) if (tool.q && (html = decisionHTML(e, tool, 'dock'))) break;
+    for (const tool of e.tools || []) if (tool.q && tool.name !== 'mcp__ccd_turn__wrap_up' && (html = decisionHTML(e, tool, 'dock'))) break;
   }
   if (!html) return;
   const dock = document.createElement('div');
@@ -2686,3 +2722,452 @@ async function undoFileRestore(token) {
   } catch (err) { replyNotice('<b>Couldn\'t undo the files.</b> ' + esc(err.message), true); return false; }
 }
 document.addEventListener('click', (ev) => { const b = ev.target.closest('#cmdCard [data-cmd]'); if (b) { $('#cmdCard').classList.add('hidden'); pickSlash(b.dataset.cmd); } });
+
+// ================= transcript, like the desktop app's Code tab =================
+// View modes, thinking, the turn box above the reply box, the working line, status rows
+// (compaction, errors, stops, forks), side-session cards and the message menu.
+
+const isChatBusy = () => !!state.chat && state.byId?.get(state.chat.session_id)?.live?.status === 'busy' && !(state.pending && state.pending.sessionId === state.chat.session_id);
+const ownTurnRunning = () => !!(state.chat && state.pending && !state.pending.done && state.pending.sessionId === state.chat.session_id);
+const isRealUser = (x) => x.role === 'user' && !x.meta && !x.dead && !isStopNote(x);
+const isStopNote = (e) => e.role === 'user' && !e.meta && /^\[Request interrupted by user( for tool use)?\]$/.test((e.text || '').trim());
+const isCardTool = (t) => /^mcp__ccd_session__(start_session|spawn_task|hand_off_to_session)$/.test(t.name);
+const fmtTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
+const nextStepsOn = () => ls.get('nextSteps', true);
+
+// ---- transcript view: Normal / Focus / Thinking / Verbose; Ctrl+O cycles, remembered per chat ----
+const VIEWS = ['normal', 'focus', 'thinking', 'verbose'];
+const VIEW_LABEL = { normal: 'Normal', focus: 'Focus', thinking: 'Thinking', verbose: 'Verbose' };
+const defaultView = () => (VIEWS.includes(ls.get('transcriptView', 'normal')) ? ls.get('transcriptView', 'normal') : 'normal');
+function viewMode() {
+  const v = state.chat && ls.get('chatViews', {})[state.chat.session_id];
+  return VIEWS.includes(v) ? v : defaultView();
+}
+const showThinking = () => viewMode() === 'thinking' || viewMode() === 'verbose';
+function syncViewUI() { const v = viewMode(); $('#viewMode').value = v; document.body.dataset.tview = v; }
+function setViewMode(v, announce) {
+  const sid = state.chat?.session_id;
+  if (!sid || !VIEWS.includes(v)) return;
+  const m = ls.get('chatViews', {});
+  delete m[sid];
+  if (v !== defaultView()) m[sid] = v;
+  const keys = Object.keys(m); if (keys.length > 200) delete m[keys[0]];
+  ls.set('chatViews', m);
+  syncViewUI();
+  rerenderTranscript();
+  if (announce) announceView(`Transcript view: ${VIEW_LABEL[v]}`);
+}
+let announceTimer = null;
+function announceView(text) {
+  const a = $('#viewAnnounce');
+  a.textContent = text; a.classList.remove('hidden');
+  clearTimeout(announceTimer); announceTimer = setTimeout(() => a.classList.add('hidden'), 1600);
+}
+$('#viewMode').addEventListener('change', (e) => setViewMode(e.target.value, true));
+document.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'o' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || !state.chat || state.newChat) return;
+  e.preventDefault();
+  setViewMode(VIEWS[(VIEWS.indexOf(viewMode()) + 1) % VIEWS.length], true);
+});
+// Focus: each turn shows your message, one line for all its activity, and Claude's last words.
+function applyFocusView(t) {
+  t.querySelectorAll(':scope > .focusMid').forEach((el) => el.classList.remove('act', 'focusMid', 'folded'));
+  if (viewMode() !== 'focus') return;
+  let turn = [];
+  const close = () => {
+    const words = turn.filter((el) => el.matches('.entry.assistant:not(.hidden):not(.act)') && !el.querySelector('.decCard, .sessCard, .turnErr'));
+    words.slice(0, -1).forEach((el) => el.classList.add('act', 'focusMid'));
+    turn = [];
+  };
+  for (const el of t.children) {
+    if (el.matches('.entry.user:not(.meta):not(.hidden), #pendingTurn, .partDivider')) close();
+    else turn.push(el);
+  }
+  close();
+}
+
+// ---- thinking: "Thought for 12s", opened to read it (Thinking and Verbose views) ----
+function fmtThought(ms) {
+  const s = Math.round(ms / 1000), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  if (s < 60) return `Thought for ${s}s`;
+  if (h) return m % 60 ? `Thought for ${h}h ${m % 60}m` : `Thought for ${h}h`;
+  return s % 60 ? `Thought for ${m}m ${s % 60}s` : `Thought for ${m}m`;
+}
+function thinkHTML(e, sid = '') {
+  if (!e.think) return '';
+  const label = e.think.ms >= 1000 ? fmtThought(e.think.ms) : 'Thought about it';
+  if (!e.think.len) return `<div class="think noText"><span class="thinkHead">${esc(label)}</span></div>`;
+  return `<details class="think" data-think="${e.i}" ${sid ? `data-sid="${esc(sid)}"` : ''}><summary><span class="thinkHead">${esc(label)}</span><svg><use href="#i-down"/></svg></summary><div class="thinkBody"><p>${esc(e.think.head)}${e.think.len > e.think.head.length ? '…' : ''}</p></div></details>`;
+}
+$('#transcript').addEventListener('toggle', async (ev) => {
+  const d = ev.target;
+  if (!d.matches?.('details.think[open]') || d.dataset.loaded || !state.chat) return;
+  d.dataset.loaded = '1';
+  const sid = d.dataset.sid || state.chat.session_id, sub = !d.dataset.sid && state.chat.subagent;
+  try {
+    const r = await api(`/api/chat/${sid}/entry/${d.dataset.think}${sub ? '?sub=' + encodeURIComponent(sub) : ''}`);
+    d.querySelector('.thinkBody').innerHTML = md(r.thinking || '');
+  } catch (e) { d.dataset.loaded = ''; d.querySelector('.thinkBody').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}, true);
+
+// ---- roll-up lines: settled phrases, or what Claude is doing right now ----
+const DESC_RE = {
+  description: /"description"\s*:\s*"((?:[^"\\]|\\.){0,200})/, skill: /"skill"\s*:\s*"((?:[^"\\]|\\.){0,120})/,
+  subject: /"subject"\s*:\s*"((?:[^"\\]|\\.){0,160})/, status: /"status"\s*:\s*"(\w+)"/,
+};
+function toolDesc(t) {
+  const key = t.name === 'Skill' ? 'skill' : t.name === 'TaskCreate' ? 'subject' : t.name === 'TaskUpdate' ? 'status' : 'description';
+  const raw = typeof t.input === 'string' ? t.input : JSON.stringify(t.input || {});
+  const m = DESC_RE[key].exec(raw);
+  if (!m) return '';
+  try { return JSON.parse('"' + m[1].replace(/\\$/, '') + '"'); } catch { return m[1]; }
+}
+const RUNNING = {
+  read: 'Reading a file', create: 'Creating a file', edit: 'Editing a file', notebook: 'Editing a file', glob: 'Looking for files', grep: 'Searching files',
+  websearch: 'Searching the web', page: 'Reading a page', agent: 'Running an agent', plan: 'Updating the plan', stop: 'Stopping a command', tools: 'Loading tools',
+  browser: 'Using the browser', chrome: 'Using Claude in Chrome', code: 'Running code', tasks: 'Updating tasks',
+};
+const RUNNING_NAME = {
+  AskUserQuestion: 'Asking a question', ExitPlanMode: 'Proposing a plan', EnterPlanMode: 'Starting a plan', PushNotification: 'Sending notification',
+  mcp__ccd_session__mark_chapter: 'Marking chapter', mcp__ccd_turn__update_plan: 'Updating plan', mcp__ccd_turn__wrap_up: 'Wrapping up', mcp__ccd_session__start_session: 'Starting session',
+};
+function runningLabel([name, label = '', , desc = '']) {
+  if (/^(Bash|PowerShell)$/.test(name)) return desc || label || 'Running a command';
+  if (name === 'Skill') return desc ? `Running skill: ${desc}` : 'Running skill';
+  if (name === 'TaskCreate') return desc ? `Added task: ${desc}` : 'Added task';
+  if (name === 'TaskUpdate') return { completed: 'Completed task', in_progress: 'Started task', deleted: 'Removed task' }[desc] || 'Updating tasks';
+  return RUNNING_NAME[name] || RUNNING[rollupKind(name)] || `Using ${toolName(name)}`;
+}
+// Nothing but hidden or folded rows after it: the stretch Claude is still working on.
+function isTrailing(el) {
+  for (let n = el.nextElementSibling; n; n = n.nextElementSibling) if (n.matches('.entry:not(.hidden):not(.act), #pendingTurn')) return false;
+  return true;
+}
+function runLabel(shown, calls, results) {
+  const last = shown.at(-1);
+  if (calls.length && isChatBusy() && isTrailing(last) && !last.classList.contains('tool')) return { text: runningLabel(calls.at(-1)), live: true };
+  const text = activityLabel(calls, results);
+  return text ? { text } : null;
+}
+
+// ---- status rows: compaction, turn errors ----
+function compactRowHTML(e) {
+  const c = e.compact || {};
+  let label = 'Compacted session';
+  if (c.away) label = c.pre ? `Compacted session while you were away · from ${fmtTokens(c.pre)} tokens` : 'Compacted session while you were away';
+  else if (c.pre && c.post > 0 && c.pre > c.post) label += ` · saved ${fmtTokens(c.pre - c.post)} tokens`;
+  else if (c.pre) label += ` · from ${fmtTokens(c.pre)} tokens`;
+  return e.text
+    ? `<details class="statusRow compactRow"><summary><span>${esc(label)}</span><svg><use href="#i-down"/></svg></summary><div class="body">${md(e.text)}</div></details>`
+    : `<div class="statusRow compactRow">${esc(label)}</div>`;
+}
+function turnErrorHTML(e) {
+  const t = (e.text || '').trim();
+  let title = 'Turn failed', detail = 'The request couldn\'t be completed. Try sending your message again.';
+  if (/hit your .*limit/i.test(t)) { title = 'Rate limited'; detail = t; }
+  else if (/\b429\b|rate.?limit|too many requests/i.test(t)) { title = 'Rate limited'; detail = 'Too many requests right now. Try again in a moment.'; }
+  else if (/\b529\b|overloaded/i.test(t)) detail = 'Service is busy. Try again in a moment, or switch to a different model.';
+  else if (/authenticat|oauth|\b401\b|not logged in/i.test(t)) detail = 'Authentication failed. You may need to sign in again…';
+  else if (/maximum number of turns|max.?turns/i.test(t)) { title = 'Reached maximum number of turns'; detail = ''; }
+  else if (/image.*too large|too large.*image/i.test(t)) detail = 'This image is too large to send. Rewind to remove it and try again.';
+  return `<div class="turnErr"><div class="teTitle">${esc(title)}</div>${detail ? `<div class="teDetail">${esc(detail)}</div>` : ''}${t && t !== detail ? `<details class="teRaw"><summary>Details</summary><pre>${esc(t)}</pre></details>` : ''}</div>`;
+}
+
+// ---- side-session cards (start_session): read-only, ChatLens can't start desktop sessions ----
+function cardInput(t) {
+  try { return typeof t.input === 'string' ? JSON.parse(t.input) : (t.input || {}); } catch { /* clipped */ }
+  const get = (k) => { const m = new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){0,300})`).exec(t.input || ''); try { return m ? JSON.parse('"' + m[1].replace(/\\$/, '') + '"') : undefined; } catch { return m?.[1]; } };
+  return { title: get('title'), initiation: get('initiation'), proposal_id: get('proposal_id'), prompt: get('prompt') };
+}
+function sessionCardsHTML(e, sid) {
+  if (!e.tools?.some(isCardTool) || !state.chat) return '';
+  const ents = sid ? [] : state.chat.entries;
+  return e.tools.filter(isCardTool).map((t) => {
+    const inp = cardInput(t);
+    const res = ents.find((x) => x.role === 'tool' && x.toolUseId === t.id);
+    const r = res?.text || '';
+    const quoted = /"([^"]+)"/.exec(r)?.[1];
+    const title = inp.title || quoted || 'Untitled task';
+    const taskId = /task_id: (task_\w+)/.exec(r)?.[1] || inp.proposal_id;
+    if (/^Started session/.test(r) || (inp.proposal_id && !res)) {
+      const desk = /session_id: (local_[\w-]+)/.exec(r)?.[1];
+      const chat = desk && [...state.byId.values()].find((c) => c.desktop_id === desk);
+      const inner = `<span class="scMain"><span class="scTitle">${esc(title)}</span><span class="scSub">${res ? 'Started session' : 'Starting session'}</span></span>`;
+      return chat ? `<a class="sessCard started" href="#/chat/${chat.session_id}" aria-label="Open session ${esc(title)}">${inner}</a>` : `<div class="sessCard started">${inner}</div>`;
+    }
+    if (res?.isError) return `<div class="sessCard started"><span class="scMain"><span class="scTitle">${esc(title)}</span><span class="scSub">Session not started</span></span></div>`;
+    if (/^The user chose "Do it here"/.test(r)) return `<div class="statusRow">Kept in this session</div>`;
+    if (/^The user chose "New session"/.test(r)) return `<div class="statusRow">Offered a new session</div>`;
+    if (inp.initiation === 'offer' && !res) return `<div class="statusRow">Offering a new session</div>`;
+    // A suggestion: started later by a call that names its id?
+    const started = taskId && state.chat.entries.some((x) => (x.tools || []).some((y) => isCardTool(y) && y.id !== t.id && cardInput(y).proposal_id === taskId));
+    return `<div class="sessCard sugg"><div class="scHead">Suggested task</div><div class="scBody"><div class="scTitle">${esc(title)}</div>${inp.prompt ? `<div class="scPrompt">${esc(inp.prompt)}</div>` : ''}<div class="scSub">${started ? 'Started' : res ? 'Still suggested · start it from the desktop app' : 'Suggesting task'}</div></div></div>`;
+  }).join('');
+}
+
+// ---- fork markers and the live working line, placed after each regroup ----
+function placeTranscriptMarks(t) {
+  const c = state.chat;
+  if (!c || c.subagent) return;
+  const mark = (html, cls = '') => { const d = document.createElement('div'); d.className = `tMark ${cls}`; d.innerHTML = html; return d; };
+  if (c.fork) {
+    const title = c.fork.title || state.byId.get(c.fork.of)?.title;
+    const el = mark(`Forked from <a href="#/chat/${esc(c.fork.of)}">${esc(title || 'another session')}</a>`, 'forkMark');
+    const at = c.fork.start != null && document.getElementById('e' + c.fork.start);
+    if (at) t.insertBefore(el, at);
+    else if (!(state.first > 0) && (c.fork.start == null || c.fork.start >= c.entries.length)) t.appendChild(el);
+  }
+  const byAt = new Map();
+  for (const f of c.forks || []) { if (!byAt.has(f.at)) byAt.set(f.at, []); byAt.get(f.at).push(f); }
+  for (const [at, list] of byAt) {
+    let after = document.getElementById('e' + at + 't') || document.getElementById('e' + at);
+    if (!after) continue;
+    while (after.nextElementSibling?.matches('.turnEnd, .hidden')) after = after.nextElementSibling; // after that turn's files card
+    const el = mark(`<a href="#/chat/${esc(list[0].session_id)}" title="${esc(list.map((f) => f.title).join('\n'))}">${list.length === 1 ? 'Forked here' : `${list.length} forks from here`}</a>`, 'forkMark');
+    after.after(el);
+  }
+  // A chat busy in the desktop app: "Working…" under its last message.
+  if (isChatBusy() && state.rendered >= c.entries.length) {
+    const lastUser = [...c.entries].reverse().find(isRealUser);
+    const start = lastUser?.ts ? new Date(lastUser.ts).getTime() : Date.now();
+    const el = mark(workingLine(start, 0), 'liveWorking');
+    t.appendChild(el);
+  }
+}
+
+// ---- working line: "Working… · 42s · 1.2k tokens · Usually 1–2 minutes" ----
+const fmtElapsed = (s) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`);
+function workingText(start, tokens, label) {
+  const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  const parts = [esc(label), fmtElapsed(s)];
+  if (s >= 2 && tokens) parts.push(tokens === 1 ? '1 token' : `${fmtTokens(tokens)} tokens`);
+  if (label === 'Working…') { if (s >= 180) parts.push('Longer than usual'); else if (s >= 5) parts.push('Usually 1–2 minutes'); }
+  return `<i class="wlSpin"></i><span>${parts.join(' · ')}</span>`;
+}
+function workingLine(start, tokens, label = 'Working…') {
+  return `<div class="workingLine" data-start="${start}" data-tokens="${tokens || 0}" data-label="${esc(label)}">${workingText(start, tokens, label)}</div>`;
+}
+// The step it's on, above the working line: "Thinking…", a tool's running label, or "Writing…".
+function pendingStep(p) {
+  const r = p.reply;
+  if (/^Sending/.test(p.status || '') && !r.text && !r.tools.length) return p.status;
+  if (r.thinking) return 'Thinking…';
+  const t = r.tools.at(-1);
+  if (t && t.preview == null && !t.done) {
+    const inp = t.input || {};
+    return runningLabel([t.name, inputLabel(JSON.stringify(inp)), 0, t.name === 'Skill' ? inp.skill : t.name === 'TaskCreate' ? inp.subject : t.name === 'TaskUpdate' ? inp.status : inp.description]);
+  }
+  if (/^Writing/.test(p.status || '')) return 'Writing…';
+  return '';
+}
+function workingLineHTML(p) {
+  if (p._wlReply !== p.reply) { p._wlReply = p.reply; p.startedAt = Date.now(); }
+  // Prompt cards come and go with the stream: the turn box follows.
+  const np = (p.reply.prompts || []).length;
+  if (p._wlPrompts !== np) { p._wlPrompts = np; setTimeout(renderTurnBox, 0); }
+  const label = p.stopping ? 'Stopping…' : /^\s*\/compact\b/.test(p.text || '') ? 'Compacting session…' : /^Reconnecting/.test(p.status || '') ? 'Reconnecting…' : 'Working…';
+  const step = p.stopping ? '' : pendingStep(p);
+  return `${step ? `<div class="focusLine">${esc(step)}</div>` : ''}${workingLine(p.startedAt, p.reply.tokens, label)}`;
+}
+setInterval(() => {
+  document.querySelectorAll('.workingLine').forEach((el) => { el.innerHTML = workingText(Number(el.dataset.start), Number(el.dataset.tokens), el.dataset.label); });
+}, 1000);
+
+// ---- "New messages" pill when you're scrolled up and the chat grows ----
+function showNewMessagesPill() {
+  const pill = $('#newPill');
+  pill.style.bottom = `${$('#replyBar').offsetHeight + $('#turnBox').offsetHeight + 14}px`;
+  pill.classList.remove('hidden');
+}
+$('#newPill').onclick = () => { $('#newPill').classList.add('hidden'); if (!state.chat) return; renderMore(state.chat.entries.length); scrollToBottom(); };
+$('#transcript').addEventListener('scroll', () => {
+  const t = $('#transcript');
+  if (t.scrollHeight - t.scrollTop - t.clientHeight < 80) $('#newPill').classList.add('hidden');
+}, { passive: true });
+
+// ---- the turn box: one card between the transcript and the reply box ----
+// It holds Claude's plan while it works, or the next-step box (wrap_up) when it's done.
+function replayPlan(tools) {
+  let items = null;
+  for (const t of tools) {
+    if (t.name === 'mcp__ccd_turn__wrap_up') { items = null; continue; }
+    if (!isPlanTool(t)) continue;
+    let p; try { p = typeof t.input === 'string' ? JSON.parse(t.input) : t.input; } catch { continue; }
+    if (p.items || p.todos) items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
+    if (!items) continue;
+    if (p.advance) {
+      const cur = items.findIndex((x) => x.status === 'in_progress'); if (cur >= 0) items[cur].status = 'completed';
+      const next = items.findIndex((x) => x.status === 'pending'); if (next >= 0) items[next].status = 'in_progress';
+    }
+    for (const n of p.done || []) if (items[n - 1]) items[n - 1].status = 'completed';
+    if (p.start && items[p.start - 1]) items[p.start - 1].status = 'in_progress';
+  }
+  return items;
+}
+function planState(c) {
+  const ents = c.entries;
+  const busy = isChatBusy() || ownTurnRunning();
+  let u = ents.length - 1;
+  while (u >= 0 && !isRealUser(ents[u])) u--;
+  // Your message from here hasn't reached the transcript yet: the last turn's plan is from before it.
+  if (ownTurnRunning() && !ents.slice(state.pending.startTotal).some(isRealUser)) u = ents.length;
+  const toolsIn = (a, b) => ents.slice(a, b).flatMap((x) => x.tools || []);
+  let items = replayPlan(toolsIn(u + 1, ents.length)), stale = false;
+  if (!items && busy) {
+    let u2 = Math.min(u, ents.length) - 1;
+    while (u2 >= 0 && !isRealUser(ents[u2])) u2--;
+    items = replayPlan(toolsIn(u2 + 1, u));
+    stale = !!items;
+  }
+  if (!items?.length || (!busy && (stale || items.every((x) => x.status === 'completed')))) return null;
+  const answered = new Set(ents.slice(u + 1).filter((x) => x.role === 'tool').map((x) => x.toolUseId));
+  const agents = busy && !stale ? toolsIn(u + 1, ents.length).filter((t) => /^(Agent|Task)$/.test(t.name) && !answered.has(t.id)).length : 0;
+  return { items, stale, agents };
+}
+function nextStepState(c) {
+  if (!nextStepsOn() || ownTurnRunning() || isChatBusy()) return null;
+  const ents = c.entries;
+  for (let k = ents.length - 1; k >= Math.max(0, ents.length - 80); k--) {
+    const e = ents[k];
+    if (isRealUser(e)) return null; // you've replied since
+    const t = (e.tools || []).filter((x) => x.name === 'mcp__ccd_turn__wrap_up' && x.q).at(-1);
+    if (!t) continue;
+    if (decided.has(t.id) || ls.get('dismissedNext', []).includes(t.id)) return null;
+    const q = t.q;
+    const ask = q.ask ?? q.next_ask ?? q.next_brief ?? '';
+    const recap = q.recap ?? q.next_recap ?? (typeof q.outcome === 'string' ? q.outcome : q.outcome?.summary) ?? '';
+    const actions = (q.actions ?? q.next_actions ?? []).filter((a) => a && (a.label || a.action));
+    if (!ask && !q.blocked && !actions.length) return null; // nothing pending: no box
+    return { id: t.id, i: e.i, ask, recap, actions, blocked: !!q.blocked };
+  }
+  return null;
+}
+function chipLabel(a) {
+  if (a.action === 'create_pr' && a.draft) return 'Create draft PR';
+  if (a.action === 'reconnect_connector') return a.name ? `Reconnect ${a.name}` : 'Reconnect';
+  if (a.action === 'correct_slash_command') return `Run /${a.name || ''}`;
+  return a.label || APP_ACTION_LABEL[a.action] || 'OK';
+}
+function chipPrompt(a) {
+  if (a.action === 'create_pr' && a.draft) return 'Create a draft pull request for these changes.';
+  if (a.action === 'correct_slash_command' && a.name) return `/${a.name}`;
+  return APP_ACTION_TEXT[a.action] || a.label || '';
+}
+function planHTML(pl) {
+  const items = pl.items, N = items.length, MAX = 12;
+  let start = 0;
+  if (N > MAX && !state.planOpen) {
+    const active = items.findIndex((x) => x.status !== 'completed');
+    start = Math.min(Math.max(0, (active < 0 ? N : active) - 1), N - MAX);
+  }
+  const end = state.planOpen ? N : Math.min(N, start + MAX);
+  const activeIdx = items.findIndex((x) => x.status === 'in_progress');
+  const rows = items.slice(start, end).map((x, k) => `<li class="tbStep ${esc(x.status)}"><i></i><span>${esc(x.text)}</span>${start + k === activeIdx && pl.agents ? `<div class="tbSub">${pl.agents === 1 ? '1 subagent working' : `${pl.agents} subagents working`}</div>` : ''}</li>`).join('');
+  return `<div class="tbPlan">${pl.stale ? '<div class="tbStale">Plan from before your last message</div>' : ''}${start ? `<button type="button" class="tbFold" data-plan-open>${start} earlier steps</button>` : ''}<ol>${rows}</ol>${N - end ? `<button type="button" class="tbFold" data-plan-open>${N - end} more to go</button>` : ''}</div>`;
+}
+function nextHTML(n) {
+  const chips = n.actions.map((a, k) => `<button type="button" class="tbChip ${k === 0 ? 'primary' : ''}" data-testid="next-step-chip" data-k="${k}" title="${esc(chipLabel(a))}${k === 0 ? ' (Ctrl+Enter)' : ''}">${esc(chipLabel(a))}</button>`).join('');
+  const ask = n.ask || (n.blocked ? 'Claude is waiting on you. Pick a reply or type your own.' : '');
+  return `<div class="tbNext" data-turn-next data-tool="${esc(n.id)}">
+    <button type="button" class="iconBtn tbX" aria-label="Dismiss" title="Dismiss" data-testid="turn-box-dismiss"><svg><use href="#i-close"/></svg></button>
+    ${n.recap && (ask || chips) ? `<p class="tbRecap">${esc(n.recap)}</p>` : ''}${ask ? `<p class="tbAsk">${esc(ask)}</p>` : ''}
+    ${chips ? `<div class="tbChips" role="group" aria-label="Suggested next actions">${chips}</div>` : ''}</div>`;
+}
+function renderTurnBox() {
+  syncViewUI();
+  const box = $('#turnBox'), c = state.chat;
+  // The box takes room from the transcript: keep its end in view if you were there.
+  const tr = $('#transcript'), h0 = box.offsetHeight, atEnd = tr.scrollTop + tr.clientHeight > tr.scrollHeight - 60;
+  requestAnimationFrame(() => { if (atEnd && box.offsetHeight !== h0) tr.scrollTop = tr.scrollHeight; });
+  if (state._tbFor !== c?.session_id) { state._tbFor = c?.session_id; state.planOpen = false; $('#newPill').classList.add('hidden'); }
+  // A permission / question / plan card waiting for you takes the turn box's place.
+  const prompting = ownTurnRunning() && (state.pending.reply.prompts || []).length > 0;
+  const next = c && !state.newChat && !c.subagent && !prompting ? nextStepState(c) : null;
+  const plan = c && !state.newChat && !c.subagent && !next && !prompting ? planState(c) : null;
+  if (!next && !plan) { box.classList.add('hidden'); box.innerHTML = ''; box.dataset.sig = ''; $('#jumpEnd').style.bottom = ''; return; }
+  const sig = JSON.stringify([next, plan, state.planOpen]);
+  if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = `<div class="tbCard">${next ? nextHTML(next) : planHTML(plan)}</div>`; }
+  box.classList.remove('hidden');
+  $('#jumpEnd').style.bottom = `${$('#replyBar').offsetHeight + box.offsetHeight + 14}px`;
+}
+// Clicking a chip sends it the way a typed message goes (as you); Ctrl-click puts its prompt in the box.
+async function runChip(n, a, load) {
+  if (a.action === 'new_session') { location.hash = '#/new'; return; }
+  if (a.action === 'archive') {
+    if (typeof archiveChat === 'function') return archiveChat(state.chat.session_id); // eslint-disable-line no-undef
+    return replyNotice('Archiving isn\'t available from ChatLens yet. Archive this session in the desktop app.', true);
+  }
+  if (a.action === 'reconnect_connector') return replyNotice('Reconnect the connector in the desktop app.', true);
+  const text = chipPrompt(a);
+  if (!text) return;
+  if (load) {
+    if ($('#reply').value.trim()) return replyNotice('Send or clear your draft first, then hold ⌘ or Ctrl and click the chip to load its prompt.', true);
+    $('#reply').value = text; autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder(); $('#reply').focus();
+    return;
+  }
+  const draft = $('#reply').value;
+  decided.add(n.id);
+  renderTurnBox();
+  await continueInline(state.chat.session_id, text, { asMe: true, noFiles: true });
+  if (draft && !$('#reply').value) { $('#reply').value = draft; autoGrow($('#reply')); updateSendButton(); }
+}
+$('#turnBox').addEventListener('click', (ev) => {
+  if (ev.target.closest('[data-plan-open]')) { state.planOpen = true; return renderTurnBox(); }
+  const n = state.chat && nextStepState(state.chat);
+  if (!n) return;
+  if (ev.target.closest('.tbX')) { ls.set('dismissedNext', [...ls.get('dismissedNext', []), n.id].slice(-100)); renderTurnBox(); if (document.getElementById('e' + n.i)) replaceEntry(n.i); return; }
+  const chip = ev.target.closest('[data-testid="next-step-chip"]');
+  if (chip) runChip(n, n.actions[Number(chip.dataset.k)], ev.ctrlKey || ev.metaKey);
+});
+// Ctrl+Enter takes the first chip (when the reply box is empty).
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' || !(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey) return;
+  const chip = $('#turnBox:not(.hidden) [data-testid="next-step-chip"]');
+  if (!chip || (ev.target.matches?.('textarea, input') && ev.target.value.trim())) return;
+  ev.preventDefault(); ev.stopPropagation();
+  chip.click();
+}, true);
+
+// ---- right-click a message of yours: Copy, Edit, Rewind, Fork ----
+function closeMsgMenu() { $('#msgMenu')?.remove(); }
+$('#transcript').addEventListener('contextmenu', (ev) => {
+  const ent = ev.target.closest('.entry.user:not(.meta):not(.stopNote)');
+  if (!ent || !state.chat || state.chat.subagent || !/^e\d+$/.test(ent.id) || String(getSelection())) return;
+  const e = state.chat.entries[Number(ent.id.slice(1))];
+  if (!e?.uuid) return;
+  ev.preventDefault();
+  closeMsgMenu();
+  const item = (act, label, desc = '', off = false) => `<button type="button" role="menuitem" data-act="${act}" ${off ? 'disabled' : ''}><span>${esc(label)}</span>${desc ? `<small>${esc(desc)}</small>` : ''}</button>`;
+  const m = document.createElement('div');
+  m.id = 'msgMenu'; m.className = 'ctxMenu'; m.setAttribute('role', 'menu');
+  m.innerHTML = item('copy', 'Copy message') + item('copymd', 'Copy message as Markdown') + '<hr>' +
+    item('edit', 'Edit', 'Rewinds to here, then sends your edit', !e.parent) +
+    item('rewind', 'Rewind to here', 'Takes this and what follows out of the conversation', !e.parent) +
+    item('fork', 'Fork from here', 'Starts a new session, keeps this one');
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(6, Math.min(ev.clientX, innerWidth - r.width - 6))}px`;
+  m.style.top = `${Math.max(6, Math.min(ev.clientY, innerHeight - r.height - 6))}px`;
+  m.onclick = async (ce) => {
+    const b = ce.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    closeMsgMenu();
+    const sel = { copy: '[data-copy]', edit: '[data-msg-edit]', rewind: '[data-msg-rewind]', fork: '[data-edit]' }[b.dataset.act];
+    if (sel) return ent.querySelector(sel)?.click();
+    try { await navigator.clipboard.writeText(e.text || ''); } catch { replyNotice('The browser blocked copying.'); }
+  };
+});
+document.addEventListener('click', (ev) => { if (!ev.target.closest('#msgMenu')) closeMsgMenu(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMsgMenu(); });
+$('#transcript').addEventListener('scroll', closeMsgMenu, { passive: true });
+
+// ---- Settings: Summary and next steps, Default transcript view, Transcript width ----
+function applyWidth() { document.body.dataset.twidth = ls.get('transcriptWidth', 'medium'); }
+applyWidth();
+syncViewUI();
+$('#setNextSteps').checked = nextStepsOn();
+$('#setView').value = defaultView();
+$('#setWidth').value = ls.get('transcriptWidth', 'medium');
+$('#setNextSteps').addEventListener('change', (e) => { ls.set('nextSteps', e.target.checked); rerenderTranscript(); renderTurnBox(); });
+$('#setView').addEventListener('change', (e) => { ls.set('transcriptView', e.target.value); syncViewUI(); rerenderTranscript(); });
+$('#setWidth').addEventListener('change', (e) => { ls.set('transcriptWidth', e.target.value); applyWidth(); });
