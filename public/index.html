@@ -42,6 +42,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-diff" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 8.5v5M9.5 11h5M9.5 17h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   </svg>
 
   <div id="app">
@@ -92,6 +93,7 @@
             <div id="chatMeta" class="meta"></div>
           </div>
           <div class="actions">
+            <button id="btnChanges" class="icon hidden" aria-label="Changes" title="Changes: every file Claude changed in this chat"><svg><use href="#i-diff"/></svg></button>
             <button class="icon openClaude notDesktop" aria-label="Open side panel" title="Details and assistant"><svg><use href="#i-panel"/></svg></button>
             <button id="btnTools" class="icon onlyPhone" aria-label="View options" aria-expanded="false"><svg><use href="#i-more"/></svg></button>
           </div>
@@ -108,6 +110,19 @@
         </div>
       </header>
       <div id="transcript"></div>
+      <nav id="toc" class="toc hidden" aria-label="Session chapters">
+        <ol class="tocDashes"></ol>
+        <div class="tocPop"><ol class="tocList"></ol></div>
+      </nav>
+      <div id="tocTip" class="tocTip hidden" role="tooltip"></div>
+      <section id="changes" class="changes hidden" aria-label="Changes">
+        <div class="chHead">
+          <div class="chTitleWrap"><h2>Changes</h2><div id="changesSum" class="meta"></div></div>
+          <button type="button" id="changesAll" class="pill hidden">Expand all</button>
+          <button type="button" id="btnCloseChanges" class="icon" aria-label="Close changes" title="Back to the chat"><svg><use href="#i-close"/></svg></button>
+        </div>
+        <div id="changesBody" class="chBody"></div>
+      </section>
       <button id="jumpEnd" class="fab hidden" aria-label="Jump to latest"><svg><use href="#i-down"/></svg></button>
       <form id="replyBar" class="composer hidden" autocomplete="off">
         <div id="cmdCard" class="notice cmdCard closable hidden"></div>
