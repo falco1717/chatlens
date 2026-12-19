@@ -23,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles } from '../lib/pcjobs.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, renameChat } from '../lib/pcjobs.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -128,7 +128,11 @@ function deskMeta(j) {
     parent: j.spawnedFrom?.sessionId || j.forkedFromSessionId || null,
     prior: j.priorCliSessionIds || [],
     edges: (j.rewindEdges || []).map((e) => ({ from: e.parent, to: e.child, at: e.forkPoint || null })),
-    prs: (Array.isArray(j.prs) ? j.prs : []).map((p) => ({ n: p.prNumber, repo: p.repo, url: p.url, state: p.state })),
+    prs: (Array.isArray(j.prs) ? j.prs : []).map((p) => ({ n: p.prNumber, repo: p.repo, url: p.url, state: p.state, branch: p.branch || null })),
+    // Sidebar status: starred, last turn's summary, a question still standing, when it was renamed and last viewed.
+    starred: j.isStarred === true || undefined, titleAt: j.titleSetAtMs || null, focusedAt: j.lastFocusedAt || null,
+    pts: j.postTurnSummary ? { cat: j.postTurnSummary.status_category || null, detail: j.postTurnSummary.status_detail || '', needs: j.postTurnSummary.needs_action || '', asks: !!j.postTurnSummary.asks_user, of: j.postTurnSummary.summarizes_uuid || null } : null,
+    ask: j.standingAsk?.at ? { at: j.standingAsk.at, id: j.standingAsk.id || null } : null,
   };
 }
 async function desktopIndex() {
@@ -357,7 +361,7 @@ async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
   // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore.
-  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files') {
+  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'rename') {
     const exe = fs.existsSync(CFG.claude) ? CFG.claude : 'claude';
     let r;
     try {
@@ -365,6 +369,7 @@ async function runJob(ch, job) {
         : job.kind === 'btw' ? await askBtw(exe, job)
         : job.kind === 'memory' ? await readMemory(job.cwd)
         : job.kind === 'memory-save' ? await saveMemory(job.cwd, job.path, job.text)
+        : job.kind === 'rename' ? await renameChat(job)
         : await undoFiles(job.token);
     } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
     await send({ type: 'chatlens_job_result', kind: job.kind, ...r });
