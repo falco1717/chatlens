@@ -231,6 +231,7 @@ details.tool.err summary { color: var(--err); }
   border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; margin: 2px 4px 2px 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .tchip.pending::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted); border-top-color: transparent; animation: spin .8s linear infinite; flex-shrink: 0; }
 .tchip.err { color: var(--err); }
+.tchip .tcText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* long labels end in … on narrow screens */
 .toolDetail { font-size: 11.5px; font-family: var(--mono); background: var(--tool); border: 1px solid var(--border); border-radius: 10px;
   padding: 8px 10px; margin: 4px 0; white-space: pre-wrap; word-break: break-all; max-height: 360px; overflow: auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -386,6 +387,7 @@ code.meta { font-size: 12.5px; background: var(--panel2); border-radius: 6px; pa
 .promptPath { font: 12px var(--mono); color: var(--muted); margin: 4px 0; word-break: break-all; }
 .promptCmd { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border-radius: 8px; font: 12px/1.45 var(--mono); max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 .promptPlan { max-height: 420px; overflow: auto; padding: 2px 4px; }
+.promptPlanBar { display: flex; justify-content: flex-end; margin: -2px 0 4px; }
 .promptFoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .promptFoot button { border-radius: 999px; padding: 6px 14px; }
 .promptFoot .split { position: relative; display: inline-flex; }
@@ -398,7 +400,13 @@ code.meta { font-size: 12.5px; background: var(--panel2); border-radius: 6px; pa
 .promptMenu.hidden { display: none; }
 .promptNote .noteHead { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; }
 .promptMsg, .qOtherText { width: 100%; margin-top: 8px; border-radius: 10px; resize: none; overflow: hidden; min-height: 36px; background: var(--panel2); border: 1px solid var(--border); padding: 7px 10px; outline: none; }
-.qPager { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.qPager { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: 12px; color: var(--muted); float: right; margin: -2px 0 0 10px; }
+.promptFoot .split > .caret { display: inline-flex; align-items: center; }
+.promptFoot .split > .caret svg { width: 14px; height: 14px; }
+/* a plan's own headings, at card size */
+.promptPlan h1 { font-size: 17px; margin: 6px 0; }
+.promptPlan h2 { font-size: 15.5px; margin: 6px 0; }
+.promptPlan h3, .promptPlan h4 { font-size: 14.5px; margin: 6px 0; }
 .iconBtn { border: 0; background: none; padding: 2px 8px; font-size: 16px; line-height: 1; border-radius: 6px; }
 .iconBtn:disabled { opacity: .35; }
 .qOpts { display: flex; flex-direction: column; gap: 2px; }
@@ -466,6 +474,13 @@ code.meta { font-size: 12.5px; background: var(--panel2); border-radius: 6px; pa
 .fcMore { color: var(--muted); padding-left: 44px !important; }
 .fcAll { justify-content: flex-start; padding-top: 10px !important; padding-bottom: 12px !important; }
 .fcAll .add { margin-left: 4px; }
+/* header: "Edited 3 files" with Undo (asks Claude) at its end */
+.fcHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 8px 16px; min-height: 28px; }
+.filesCard .fcUndo { width: auto; padding: 4px 10px; border-radius: 7px; color: var(--muted); font-size: 13.5px; }
+.filesCard .fcUndo:hover { color: var(--text); background: var(--panel2); }
+.filesCard .fcUndo[hidden] { display: none; }
+.fcNew { font-size: 11.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; }
+.fcTotal { color: var(--text); }
 .fcDiff { padding: 4px 16px 10px 44px; }
 /* line diffs: context plain, removed lines red, added green, changed words marked */
 .diff { margin: 4px 0; background: var(--code); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.5 var(--mono); max-height: 420px; overflow: auto; --d-add: #3fb950; --d-del: #f85149; }
@@ -737,6 +752,11 @@ a.kv.link:hover { background: var(--panel2); }
 .chapter { max-width: var(--measure, 760px); margin: 28px auto 8px; }
 .chapter h3 { margin: 0; font-size: 15.5px; font-weight: 650; line-height: 1.4; letter-spacing: -.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .chapter h3 + h3 { margin-top: 10px; }
+.chapter.userCh { margin-bottom: 4px; }
+/* renaming a chapter in place (heading or list row) */
+.chRename { font: inherit; width: 100%; box-sizing: border-box; padding: 3px 8px; border: 1px solid var(--accent); border-radius: 7px; background: var(--panel); color: var(--text); outline: none; }
+.tocList .chRename { font-size: 13.5px; margin: 2px 0; }
+#msgMenu button.danger { color: var(--err); }
 .toc { position: absolute; left: 8px; z-index: 6; width: 26px; pointer-events: none; }
 #viewer.has-toc #transcript { padding-left: 38px; }
 .tocDashes { list-style: none; margin: 0; padding: 4px; max-height: 100%; overflow: hidden; width: max-content; pointer-events: auto; cursor: pointer; }
