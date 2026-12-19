@@ -4026,12 +4026,17 @@ function renderTurnBox() {
   const prompting = ownTurnRunning() && (state.pending.reply.prompts || []).length > 0;
   const next = c && !state.newChat && !c.subagent && !prompting ? nextStepState(c) : null;
   const plan = c && !state.newChat && !c.subagent && !next && !prompting ? planState(c) : null;
-  if (!next && !plan) { box.classList.add('hidden'); box.innerHTML = ''; box.dataset.sig = ''; $('#jumpEnd').style.bottom = ''; return; }
+  if (!next && !plan) { box.classList.add('hidden'); box.innerHTML = ''; box.dataset.sig = ''; return; }
   const sig = JSON.stringify([next, plan, state.planOpen]);
   if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = `<div class="tbCard">${next ? nextHTML(next) : planHTML(plan)}</div>`; }
   box.classList.remove('hidden');
-  $('#jumpEnd').style.bottom = `${$('#replyBar').offsetHeight + box.offsetHeight + 14}px`;
 }
+// The jump-to-latest button sits above the reply box, its queue and notices, and the turn box.
+const jumpEndRO = new ResizeObserver(() => {
+  const h = $('#replyBar').offsetHeight + $('#turnBox').offsetHeight;
+  $('#jumpEnd').style.bottom = h ? `${h + 14}px` : '';
+});
+jumpEndRO.observe($('#replyBar')); jumpEndRO.observe($('#turnBox'));
 // Clicking a chip sends it the way a typed message goes (as you); Ctrl-click puts its prompt in the box.
 async function runChip(n, a, load) {
   if (a.action === 'new_session') { location.hash = '#/new'; return; }
