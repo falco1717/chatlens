@@ -272,7 +272,18 @@ function scrollToBottom() {
 // An entry becomes up to two elements: e<i> (words, cards) and e<i>t (its tool calls).
 const PLAN_TOOL = 'mcp__ccd_turn__update_plan';
 const isPlanTool = (t) => t.name === PLAN_TOOL || t.name === 'TodoWrite';
-const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t));
+// Claude's chapter marks: a heading in the transcript and a row in the chapter list.
+const CHAPTER_TOOLS = new Set(['mcp__ccd_session__mark_chapter', 'MarkChapter']);
+const isChapterTool = (t) => CHAPTER_TOOLS.has(t.name);
+// Titles sometimes arrive HTML-escaped ("Packaging &amp; docs").
+const unEntity = (s) => (typeof s === 'string' ? s.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k])).trim() : '');
+function chaptersOf(e) {
+  if (e.role !== 'assistant' || e.dead) return [];
+  return (e.tools || []).filter(isChapterTool).map((t) => {
+    try { const x = JSON.parse(t.input); return { id: t.id, i: e.i, title: unEntity(x.title), summary: unEntity(x.summary) }; } catch { return null; }
+  }).filter((c) => c?.title);
+}
+const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t) && !isChapterTool(t));
 function buildEntry(e, prefix = 'e', sid = '') {
   const frag = document.createDocumentFragment();
   if (e.dead) return frag; // replaced by an edit or rewind
@@ -289,6 +300,16 @@ function buildEntry(e, prefix = 'e', sid = '') {
   if (e.role === 'assistant') {
     const tools = actTools(e);
     if (!div.querySelector('.body > *, .decCard, .planCard, .err')) div.classList.add('hidden');
+    frag.append(div);
+    // Chapter marks come after the words of their message, as headings of their own.
+    const chs = chaptersOf(e);
+    if (chs.length) {
+      const ch = document.createElement('div');
+      ch.className = 'chapter';
+      ch.id = prefix + e.i + 'c';
+      ch.innerHTML = chs.map((c) => `<h3${prefix === 'e' ? ` id="ch-${esc(c.id)}"` : ''} title="${esc(c.summary || c.title)}">${esc(c.title)}</h3>`).join('');
+      frag.append(ch);
+    }
     if (tools.length) {
       const act = document.createElement('div');
       act.className = 'entry act calls';
@@ -297,28 +318,28 @@ function buildEntry(e, prefix = 'e', sid = '') {
       const stats = tools.filter((t) => t.stat).map((t) => ({ ...t.stat, name: t.name, i: e.i, k: e.tools.indexOf(t) }));
       if (stats.length) { act.dataset.stats = JSON.stringify(stats); act.dataset.sid = sid; }
       act.innerHTML = tools.map((t) => `<details class="tool"><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('');
-      frag.append(div, act);
-      return frag;
+      frag.append(act);
     }
+    return frag;
   }
   frag.append(div);
   return frag;
 }
 function replaceEntry(i) {
   const e = state.chat?.entries[i];
-  const old = [document.getElementById('e' + i), document.getElementById('e' + i + 't')].filter(Boolean);
+  const old = [document.getElementById('e' + i), document.getElementById('e' + i + 'c'), document.getElementById('e' + i + 't')].filter(Boolean);
   if (!e || !old.length) return;
   old[0].before(buildEntry(e));
   old.forEach((x) => x.remove());
   regroup();
 }
-function removeEntryEls(k, prefix = 'e') { document.getElementById(prefix + k)?.remove(); document.getElementById(prefix + k + 't')?.remove(); }
+function removeEntryEls(k, prefix = 'e') { for (const x of ['', 'c', 't']) document.getElementById(prefix + k + x)?.remove(); }
 // The app's own bookkeeping: results of the question/next-step/plan tools.
 function plumbing(e) {
   if (e.role !== 'tool' || !e.toolUseId || !state.chat) return false;
   const c = state.chat;
   if (!c._decIds || c._decIdsLen !== c.entries.length) {
-    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q || isPlanTool(t)).map((t) => t.id)));
+    c._decIds = new Set(c.entries.flatMap((x) => (x.tools || []).filter((t) => t.q || isPlanTool(t) || isChapterTool(t)).map((t) => t.id)));
     c._decIdsLen = c.entries.length;
   }
   return c._decIds.has(e.toolUseId);
@@ -407,6 +428,7 @@ function regroup() {
     el.querySelectorAll('.askData[data-ask]').forEach((a) => asks.push(a));
   }
   endTurn(null);
+  drawToc();
 }
 function turnEndEl(edits, asks) {
   const el = document.createElement('div');
@@ -444,19 +466,94 @@ async function toolInput(ref) {
   const r = await diffCache.get(key);
   return r.tools?.[ref.k]?.input || '';
 }
-function diffHTML(name, raw) {
+// A real line diff of an edit, like the desktop app: unchanged lines stay as plain context
+// (long unchanged stretches fold into "Show N unmodified lines"), removed lines red, added
+// lines green, and the changed words inside a changed line marked.
+const diffLines = (x) => (typeof x === 'string' && x.length ? x.replace(/\n$/, '').split('\n') : []);
+function lineOps(a, b) {
+  let s = 0, e = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const A = a.slice(s, a.length - e), B = b.slice(s, b.length - e), n = A.length, m = B.length;
+  const ops = a.slice(0, s).map((l) => ['=', l]);
+  if (n * m > 4e6) { // too big to compare line by line: all out, all in
+    A.forEach((l) => ops.push(['-', l])); B.forEach((l) => ops.push(['+', l]));
+  } else {
+    const W = m + 1, T = new Uint32Array((n + 1) * W); // longest common run from (i, j) on
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i * W + j] = A[i] === B[j] ? T[(i + 1) * W + j + 1] + 1 : Math.max(T[(i + 1) * W + j], T[i * W + j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { ops.push(['=', A[i]]); i++; j++; } else if (T[(i + 1) * W + j] >= T[i * W + j + 1]) ops.push(['-', A[i++]]); else ops.push(['+', B[j++]]);
+    }
+    while (i < n) ops.push(['-', A[i++]]);
+    while (j < m) ops.push(['+', B[j++]]);
+  }
+  a.slice(a.length - e).forEach((l) => ops.push(['=', l]));
+  return ops;
+}
+// The changed middle of a line pair, marked (only when the lines are mostly alike).
+function wordMarks(o, n) {
+  let p = 0, q = 0;
+  while (p < o.length && p < n.length && o[p] === n[p]) p++;
+  while (q < o.length - p && q < n.length - p && o[o.length - 1 - q] === n[n.length - 1 - q]) q++;
+  if (p + q < Math.max(o.length, n.length) * 0.4) return [esc(o), esc(n)];
+  const mark = (x) => `${esc(x.slice(0, p))}<mark>${esc(x.slice(p, x.length - q))}</mark>${esc(x.slice(x.length - q))}`;
+  return [mark(o), mark(n)];
+}
+const DIFF_CONTEXT = 3, DIFF_MAX_ROWS = 1500;
+function diffBlockHTML(o, n, numbered, counts) {
+  const ops = lineOps(diffLines(o), diffLines(n));
+  for (const [t] of ops) { if (t === '-') counts.del++; else if (t === '+') counts.add++; }
+  const html = ops.map(([, l]) => esc(l));
+  // Changed words: pair each removed line with the added line in the same spot of a change.
+  for (let k = 0; k < ops.length;) {
+    if (ops[k][0] !== '-') { k++; continue; }
+    let d = k; while (d < ops.length && ops[d][0] === '-') d++;
+    let a = d; while (a < ops.length && ops[a][0] === '+') a++;
+    for (let x = 0; x < Math.min(d - k, a - d); x++) [html[k + x], html[d + x]] = wordMarks(ops[k + x][1], ops[d + x][1]);
+    k = a;
+  }
+  let oNo = 0, nNo = 0, rows = 0;
+  const row = (t, k) => {
+    if (t === '-') oNo++; else if (t === '+') nNo++; else { oNo++; nNo++; }
+    rows++;
+    return `<div class="dr ${t === '-' ? 'del' : t === '+' ? 'add' : 'ctx'}">${numbered ? `<span class="dn">${t === '-' ? '' : nNo}</span>` : ''}<span class="ds">${t === '=' ? ' ' : t === '-' ? '−' : '+'}</span><span class="dc">${html[k] || ' '}</span></div>`;
+  };
+  let out = '';
+  for (let k = 0; k < ops.length;) {
+    if (rows >= DIFF_MAX_ROWS) { out += `<div class="dMore">… ${ops.length - k} more lines</div>`; break; }
+    if (ops[k][0] !== '=') { out += row(ops[k][0], k); k++; continue; }
+    let z = k; while (z < ops.length && ops[z][0] === '=') z++;
+    // Keep a few lines of context next to each change; fold the rest.
+    const keepHead = k === 0 ? 0 : DIFF_CONTEXT, keepTail = z === ops.length ? 0 : DIFF_CONTEXT;
+    const hide = z - k - keepHead - keepTail;
+    if (hide < 4) { for (let x = k; x < z; x++) out += row('=', x); } else {
+      for (let x = k; x < k + keepHead; x++) out += row('=', x);
+      let hid = '';
+      for (let x = k + keepHead; x < z - keepTail; x++) hid += row('=', x);
+      out += `<button type="button" class="dFold">Show ${hide} unmodified line${hide > 1 ? 's' : ''}</button><div class="dHid hidden">${hid}</div>`;
+      for (let x = z - keepTail; x < z; x++) out += row('=', x);
+    }
+    k = z;
+  }
+  return `<div class="diff${numbered ? ' numbered' : ''}"><div class="dRows">${out || '<div class="dr ctx"><span class="ds"> </span><span class="dc muted">(no change)</span></div>'}</div></div>`;
+}
+// counts (optional) gets the lines added and removed, as this diff counts them.
+function diffHTML(name, raw, counts = { add: 0, del: 0 }) {
   let inp;
   try { inp = JSON.parse(raw); } catch { return `<div class="muted small diffNote">${name === 'Write' ? 'Wrote the whole file' : 'A large edit'}: too long to show here.</div>`; }
-  const lines = (x) => (typeof x === 'string' && x.length ? x.replace(/\n$/, '').split('\n') : []);
   const blocks = name === 'MultiEdit' ? (inp.edits || []).map((x) => [x.old_string, x.new_string])
     : name === 'Edit' ? [[inp.old_string, inp.new_string]]
     : [['', inp.content ?? inp.new_source ?? '']];
-  return blocks.map(([o, n]) => {
-    const minus = lines(o).map((l) => `<span class="dl">-${esc(l)}</span>`), plus = lines(n).map((l) => `<span class="al">+${esc(l)}</span>`);
-    const all = minus.concat(plus);
-    return `<pre class="diff">${all.slice(0, 400).join('\n')}${all.length > 400 ? `\n… ${all.length - 400} more lines` : ''}</pre>`;
-  }).join('');
+  // A whole file written has real line numbers; an edit's snippet doesn't.
+  return blocks.map(([o, n]) => diffBlockHTML(o, n, name === 'Write', counts)).join('');
 }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.dFold');
+  if (!b) return;
+  b.nextElementSibling?.classList.remove('hidden');
+  b.remove();
+});
 async function openFileDiff(row, show) {
   const box = row.nextElementSibling;
   const open = show ?? box.classList.contains('hidden');
@@ -476,6 +573,9 @@ for (const host of ['#transcript', '#details']) $(host).addEventListener('click'
   if (row) return openFileDiff(row);
   const card = ev.target.closest('.filesCard');
   if (ev.target.closest('.fcMore')) { card.classList.add('showAll'); ev.target.closest('.fcMore').remove(); return; }
+  if (ev.target.closest('.fcAll') && host === '#transcript' && !state.chat?.subagent) {
+    return openChanges([...card.querySelectorAll('.fcRow')].map((r) => r.title));
+  }
   if (ev.target.closest('.fcAll')) {
     card.classList.add('showAll'); card.querySelector('.fcMore')?.remove();
     const rows = [...card.querySelectorAll('.fcRow')];
@@ -528,7 +628,7 @@ async function loadEarlierPart() {
   const part = c.earlier[k];
   const r = await api(`/api/chat/${part.session_id}?end=${part.end}`);
   if (state.chat !== c) return;
-  const planIds = new Set(r.entries.flatMap((x) => (x.tools || []).filter(isPlanTool).map((t) => t.id)));
+  const planIds = new Set(r.entries.flatMap((x) => (x.tools || []).filter((t) => isPlanTool(t) || isChapterTool(t)).map((t) => t.id)));
   const t = $('#transcript');
   const prevH = t.scrollHeight, prevTop = t.scrollTop;
   const frag = document.createDocumentFragment();
@@ -551,6 +651,7 @@ async function loadEarlierPart() {
 
 function renderHeader() {
   const c = state.chat;
+  closeChanges(true);
   $('#empty').classList.add('hidden');
   $('#chatHeader').classList.remove('hidden');
   $('#chatTitle').textContent = c.subagent ? `${c.title} › ${c.subagent_description || c.subagent}` : c.title;
@@ -777,6 +878,254 @@ $('#findInChat').addEventListener('keydown', (e) => {
   $('#findCount').textContent = `${state.findPos + 1} / ${state.findHits.length}`;
   jumpTo(state.findHits[state.findPos].index);
 });
+
+// Make sure entry i is drawn. Nearby: draw up to it. Far away (a long chat): draw a
+// fresh stretch around it instead of thousands of entries in between.
+function showEntry(i) {
+  const c = state.chat;
+  if (!c || i < 0 || i >= c.entries.length) return;
+  const first = state.first || 0;
+  if (i >= first && i < state.rendered) return;
+  if (i < first && first - i <= 300) return renderEarlier(i - 20);
+  if (i >= state.rendered && i - state.rendered <= 300) return renderMore(i + 40);
+  const t = $('#transcript');
+  [...t.children].forEach((x) => { if (x.id !== 'pendingTurn') x.remove(); });
+  c._partsShown = 0;
+  state.first = state.rendered = Math.max(0, i - 40);
+  renderMore(i + CHUNK);
+  addLoadEarlier();
+}
+
+// An entry's tool calls: unfold their summary line and bring them into view.
+function jumpToTool(i) {
+  showEntry(i);
+  let el = document.getElementById('e' + i + 't');
+  if (!el) return jumpTo(i);
+  if (el.classList.contains('folded')) {
+    let sum = el.previousElementSibling;
+    while (sum && !sum.classList.contains('actSum')) sum = sum.previousElementSibling;
+    if (sum) { (state.openActs ||= new Set()).add(sum.dataset.key); regroup(); }
+    el = document.getElementById('e' + i + 't');
+  }
+  el.scrollIntoView({ block: 'center' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
+
+// ---------------- chapters ----------------
+// Like the desktop app: dashes in the transcript's left margin, one per chapter, the
+// current one longer. Hover (or tap) shows the list; a click jumps there. The start of
+// the chat is the first chapter. Chats without chapters show nothing.
+function chapterList() {
+  const c = state.chat;
+  if (!c || state.newChat) return [];
+  const chs = c.entries.flatMap(chaptersOf);
+  return chs.length ? [{ id: 'session-start', i: 0, title: c.title || 'Start of the chat', start: true }, ...chs] : [];
+}
+function drawToc() {
+  const nav = $('#toc');
+  const chs = chapterList();
+  state.chapters = chs;
+  $('#btnChanges').classList.toggle('hidden', !state.chat || state.newChat || !(state.chat.subagents?.length || state.chat.entries.some((e) => e.tools?.some((t) => t.stat))));
+  nav.classList.toggle('hidden', !chs.length);
+  $('#viewer').classList.toggle('has-toc', !!chs.length);
+  if (!chs.length) { nav.classList.remove('open'); return; }
+  const sig = JSON.stringify(chs.map((c) => [c.id, c.title, c.summary]));
+  if (nav.dataset.sig !== sig) {
+    nav.dataset.sig = sig;
+    nav.querySelector('.tocDashes').innerHTML = chs.map((c) => `<li data-ch="${esc(c.id)}"><span></span></li>`).join('');
+    nav.querySelector('.tocList').innerHTML = chs.map((c) => `<li><button type="button" data-ch="${esc(c.id)}"><i></i><span class="tTitle">${esc(c.title)}</span>${c.summary ? `<span class="tSum">${esc(c.summary)}</span>` : ''}</button></li>`).join('');
+    nav.dataset.active = '';
+  }
+  placeToc();
+  markToc();
+}
+// Pinned to the transcript's box (it lives outside it so it doesn't scroll away).
+function placeToc() {
+  const nav = $('#toc'), t = $('#transcript');
+  if (nav.classList.contains('hidden')) return;
+  nav.style.top = t.offsetTop + 16 + 'px';
+  nav.style.height = Math.max(60, t.clientHeight - 40) + 'px';
+}
+// The current chapter: the last one whose heading is above the top of the view.
+function currentChapter() {
+  const chs = state.chapters || [], t = $('#transcript');
+  if (!chs.length) return null;
+  const atEnd = state.rendered >= state.chat.entries.length && t.scrollHeight > t.clientHeight + 8 && t.scrollHeight - t.scrollTop - t.clientHeight <= 8;
+  if (atEnd) return chs.at(-1).id;
+  const line = t.getBoundingClientRect().top + 72;
+  let cur = chs[0].id;
+  for (const c of chs.slice(1)) {
+    const el = document.getElementById('ch-' + c.id);
+    if (el ? el.getBoundingClientRect().top <= line : c.i < (state.first || 0)) cur = c.id;
+    else break;
+  }
+  return cur;
+}
+function markToc() {
+  const nav = $('#toc');
+  if (nav.classList.contains('hidden')) return;
+  const cur = currentChapter();
+  if (nav.dataset.active === cur) return;
+  nav.dataset.active = cur;
+  nav.querySelectorAll('[data-ch]').forEach((x) => {
+    const on = x.dataset.ch === cur;
+    x.classList.toggle('on', on);
+    if (x.tagName === 'BUTTON') x.setAttribute('aria-current', on ? 'true' : 'false');
+  });
+}
+function jumpToChapter(id) {
+  const c = (state.chapters || []).find((x) => x.id === id);
+  if (!c) return;
+  const t = $('#transcript');
+  const drawn = c.i >= (state.first || 0) && c.i < state.rendered;
+  showEntry(c.i);
+  const behavior = drawn ? 'smooth' : 'auto';
+  if (c.start) t.scrollTo({ top: 0, behavior });
+  else {
+    const el = document.getElementById('ch-' + c.id);
+    if (el) t.scrollTo({ top: t.scrollTop + el.getBoundingClientRect().top - t.getBoundingClientRect().top - 20, behavior });
+  }
+  closeToc();
+}
+function closeToc() {
+  $('#toc').classList.remove('open'); $('#tocTip').classList.add('hidden');
+  if ($('#toc').contains(document.activeElement)) document.activeElement.blur();
+}
+let tocFrame = 0;
+$('#transcript').addEventListener('scroll', () => { if (!tocFrame) tocFrame = requestAnimationFrame(() => { tocFrame = 0; markToc(); }); }, { passive: true });
+window.addEventListener('resize', placeToc);
+$('#toc').addEventListener('click', (e) => {
+  const b = e.target.closest('.tocList [data-ch]');
+  if (b) return jumpToChapter(b.dataset.ch);
+  // Touch screens have no hover: a tap on the dashes opens the list.
+  if (e.target.closest('.tocDashes')) {
+    const nav = $('#toc');
+    nav.classList.toggle('open');
+    if (nav.classList.contains('open')) nav.querySelector('.tocList [aria-current="true"]')?.scrollIntoView({ block: 'center' });
+  }
+});
+document.addEventListener('pointerdown', (e) => { if ($('#toc').classList.contains('open') && !e.target.closest('#toc')) closeToc(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeToc(); });
+// The summary, beside the row under the pointer.
+$('#toc').addEventListener('mouseover', (e) => {
+  const tip = $('#tocTip'), b = e.target.closest('.tocList button');
+  const sum = b?.querySelector('.tSum')?.textContent;
+  if (!sum || !matchMedia('(hover: hover)').matches) return tip.classList.add('hidden');
+  const r = b.getBoundingClientRect(), v = $('#viewer').getBoundingClientRect();
+  tip.innerHTML = `<b>${esc(b.querySelector('.tTitle').textContent)}</b><span>${esc(sum)}</span>`;
+  tip.classList.remove('hidden');
+  const left = Math.min(r.right + 8 - v.left, v.width - tip.offsetWidth - 8);
+  tip.style.left = Math.max(8, left) + 'px';
+  tip.style.top = Math.min(r.top - v.top, v.height - tip.offsetHeight - 8) + 'px';
+});
+$('#toc').addEventListener('mouseleave', () => $('#tocTip').classList.add('hidden'));
+
+// ---------------- Changes: every file Claude changed in the chat ----------------
+// One list for the whole chat (subagents too), each file's edits in order as diffs.
+// A file's edits load when it is opened and on screen, so big chats stay quick.
+const changesOpen = () => !$('#changes').classList.contains('hidden');
+function openChanges(focus) {
+  const c = state.chat;
+  if (!c || c._new) return;
+  // On a phone the side panel is a screen of its own: swap it for this one.
+  if (claudeIsOpen()) { closeClaude(true); history.replaceState({ changes: 1 }, ''); } else if (!history.state?.changes) history.pushState({ changes: 1 }, '');
+  if (mqPhone.matches) document.body.dataset.view = 'chat';
+  $('#changes').classList.remove('hidden');
+  closeToc();
+  loadChanges(Array.isArray(focus) ? focus : null);
+}
+function closeChanges(fromPop) {
+  if (!changesOpen()) return;
+  $('#changes').classList.add('hidden');
+  if (!fromPop && history.state?.changes) history.back();
+}
+window.addEventListener('popstate', (e) => { if (!e.state?.changes && changesOpen()) closeChanges(true); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && changesOpen() && !$('#lightbox:not(.hidden)')) closeChanges(); });
+// The server's file key: Windows paths compare without case or slash differences.
+const changeKey = (f) => (/^[a-z]:/i.test(f) ? f.replace(/\//g, '\\').toLowerCase() : f);
+async function loadChanges(focus) {
+  const sid = state.chat.session_id;
+  const body = $('#changesBody');
+  state.changes = { sid, files: new Map() };
+  $('#changesSum').textContent = '';
+  body.innerHTML = '<div class="muted chEmpty">Loading…</div>';
+  let d;
+  try { d = await api(`/api/chat/${sid}/changes`); } catch (e) { body.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (state.changes?.sid !== sid) return;
+  state.changes.data = d;
+  const num = (a, n) => `<span class="add">+${a}</span><span class="del">−${n}</span>`;
+  $('#changesSum').innerHTML = d.files.length ? `All changes · ${d.files.length} file${d.files.length > 1 ? 's' : ''} changed ${num(d.add, d.del)}` : 'All changes';
+  $('#changesAll').classList.toggle('hidden', d.files.length < 2);
+  $('#changesAll').textContent = 'Expand all';
+  if (!d.files.length) { body.innerHTML = '<div class="chEmpty"><b>Changes appear here</b><p class="muted">Claude hasn’t changed any files in this chat.</p></div>'; return; }
+  const cwd = (d.cwd || '').replace(/[\\/]+$/, '');
+  // Files in the chat's folder first (by path inside it), then the rest.
+  const inside = (f) => !!cwd && f.slice(0, cwd.length).toLowerCase() === cwd.toLowerCase() && /[\\/]/.test(f[cwd.length] || '');
+  const rows = d.files.map((f) => ({ ...f, inside: inside(f.file), rel: inside(f.file) ? f.file.slice(cwd.length + 1) : f.file }))
+    .sort((a, b) => (b.inside - a.inside) || a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()));
+  // Long folders keep their last few parts: "…\connector\internal\webui".
+  const shortDir = (dir) => { const parts = dir.split(/[\\/]/); const sep = dir.includes('\\') ? '\\' : '/'; return parts.length > 4 ? '…' + sep + parts.slice(-3).join(sep) : dir; };
+  let html = '';
+  rows.forEach((f, n) => {
+    if (!f.inside && rows[0].inside && (n === 0 || rows[n - 1].inside)) html += '<div class="chGroup">Outside the chat’s folder</div>';
+    const name = baseName(f.rel), dir = shortDir(f.rel.slice(0, Math.max(0, f.rel.length - name.length - 1)));
+    html += `<details class="chFile" data-key="${esc(f.key)}"><summary title="${esc(f.file)}"><svg class="chev"><use href="#i-down"/></svg><span class="chName">${esc(name)}</span><span class="chDir">${esc(dir)}</span><span class="fill"></span><span class="chCount">${f.edits > 1 ? `${f.edits} edits` : ''}</span>${num(f.add, f.del)}</summary><div class="chEdits"></div></details>`;
+  });
+  body.innerHTML = html;
+  // A single file opens by itself.
+  if (d.files.length === 1) body.querySelector('.chFile').open = true;
+  // Opened from a turn's "View changes": open its files and scroll to the first.
+  if (focus?.length) {
+    const keys = new Set(focus.map(changeKey));
+    const hits = [...body.querySelectorAll('.chFile')].filter((f) => keys.has(f.dataset.key));
+    hits.forEach((f) => (f.open = true));
+    hits[0]?.scrollIntoView({ block: 'start' });
+  }
+}
+// Load an open file's edits once it scrolls into view.
+const changesSeen = new IntersectionObserver((xs) => xs.forEach((x) => { if (x.isIntersecting) { changesSeen.unobserve(x.target); loadFileEdits(x.target.closest('.chFile')); } }), { root: $('#changesBody'), rootMargin: '400px 0px' });
+$('#changesBody').addEventListener('toggle', (e) => {
+  const f = e.target;
+  if (!f.classList?.contains('chFile') || !f.open || f.dataset.loaded) return;
+  changesSeen.observe(f.querySelector('.chEdits'));
+}, true);
+const EDIT_LABEL = { Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote the file', NotebookEdit: 'Edited a notebook cell' };
+async function loadFileEdits(f) {
+  if (!f || f.dataset.loaded || !state.changes) return;
+  f.dataset.loaded = '1';
+  const box = f.querySelector('.chEdits'), sid = state.changes.sid, key = f.dataset.key;
+  box.innerHTML = '<div class="muted small">Loading…</div>';
+  try {
+    const r = await api(`/api/chat/${sid}/changes?file=${encodeURIComponent(key)}`);
+    if (state.changes?.sid !== sid) return;
+    box.innerHTML = r.edits.map((x) => {
+      // The counts this diff shows; the server's estimate when the edit is too long to diff.
+      const n = { add: 0, del: 0 }, diff = diffHTML(x.name, x.input, n);
+      if (diff.includes('diffNote')) { n.add = x.add; n.del = x.del; }
+      return `<div class="chEdit"><div class="chEditHead"><span>${esc(EDIT_LABEL[x.name] || x.name)}${x.sub ? ` <span class="chSub" title="${esc(x.sub_description || '')}">by a subagent</span>` : ''}</span><span class="muted">${esc(fmtDate(x.ts))}</span>${!x.sub && state.chat?.session_id === sid && !state.chat.subagent ? `<button type="button" class="chJump" data-i="${x.i}">Show in chat</button>` : ''}<span class="fill"></span><span class="add">+${n.add}</span><span class="del">−${n.del}</span></div>${diff}</div>`;
+    }).join('') || '<div class="muted small">No edits.</div>';
+  } catch (e) { f.dataset.loaded = ''; box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+$('#changes').addEventListener('click', (e) => {
+  if (e.target.closest('#btnCloseChanges')) return closeChanges();
+  if (e.target.closest('#changesAll')) {
+    const files = [...$('#changesBody').querySelectorAll('.chFile')];
+    const open = files.some((f) => !f.open);
+    files.forEach((f) => (f.open = open));
+    $('#changesAll').textContent = open ? 'Collapse all' : 'Expand all';
+    return;
+  }
+  const j = e.target.closest('.chJump');
+  if (j) { closeChanges(); jumpToTool(Number(j.dataset.i)); }
+});
+$('#btnChanges').addEventListener('click', openChanges);
+// Ctrl+Shift+D, like the desktop app's "Toggle changes".
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.code !== 'KeyD' || !state.chat) return;
+  e.preventDefault();
+  if (changesOpen()) closeChanges(); else openChanges();
+});
+$('#details').addEventListener('click', (e) => { if (e.target.closest('[data-open-changes]')) openChanges(); });
 
 // ---------------- navigation ----------------
 // Phone: one screen at a time (body[data-view]) with a bottom tab bar.
@@ -2055,7 +2404,7 @@ function renderDetails() {
   const outs = det.outputs || [];
   if (outs.length) {
     const num = (a, d) => `<span class="add">+${a}</span><span class="del">−${d}</span>`;
-    html += sec('outputs', 'Outputs', outs.length, `<div class="filesCard">${outs.map((f, n) => `<div class="fcFile ${n >= 12 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('')}${outs.length > 12 ? `<button class="fcMore">Show ${outs.length - 12} more</button>` : ''}</div>`);
+    html += sec('outputs', 'Outputs', outs.length, `<div class="filesCard">${outs.map((f, n) => `<div class="fcFile ${n >= 12 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('')}${outs.length > 12 ? `<button class="fcMore">Show ${outs.length - 12} more</button>` : ''}</div><button type="button" class="dAllChanges" data-open-changes>View all changes</button>`);
   }
   const prs = det.prs || [];
   if (prs.length) html += sec('prs', 'Pull requests', prs.length, prs.map((p) => `<a class="kv link" href="${esc(p.url)}" target="_blank" rel="noopener"><span>${esc(p.repo)}#${esc(p.n)}</span><b class="pr ${esc((p.state || '').toLowerCase())}">${esc((p.state || '').toLowerCase())}</b></a>`).join(''));
@@ -2099,6 +2448,7 @@ function showNewChat() {
   document.body.classList.add('new-chat');
   $('#empty').classList.add('hidden');
   $('#chatHeader').classList.add('hidden');
+  closeChanges(true);
   const folders = chatFolders();
   const last = ls.get('newChatFolder', '');
   const multi = state.pcs?.length > 1;
@@ -2122,6 +2472,7 @@ function showNewChat() {
   applyChatSettings();
   renderList();
   renderDetails();
+  drawToc();
   if (!coarse) $('#reply').focus();
 }
 function leaveNewChat() {

@@ -226,9 +226,10 @@ async function readBody(req) {
   for await (const c of req) { size += c.length; if (size > 2e6) throw new Error('body too large'); chunks.push(c); }
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
 }
-// Task-list updates stay whole: the viewer replays them to draw the current plan.
+// Task-list updates and chapter marks stay whole: the viewer replays them to draw
+// the current plan and the chapter list.
 const GIT_PUSH = /\bgit\b(?:\s+-{1,2}[\w.=-]+(?:\s+[^\s-][^\s]*)?)*\s+push\b/;
-const PLAN_TOOLS = /^(mcp__ccd_turn__update_plan|TodoWrite)$/;
+const PLAN_TOOLS = /^(mcp__ccd_turn__update_plan|TodoWrite|mcp__ccd_session__mark_chapter|MarkChapter)$/;
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n) : s);
 
 // The viewer gets every entry, but long tool payloads are clipped; the full
@@ -313,6 +314,81 @@ function chatDetails(s) {
     connectors: [...conn.values()].sort((a, b) => (b.used - a.used) || a.name.localeCompare(b.name)),
     prs: d.prs || [],
     subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })).reverse(),
+  };
+}
+
+// Every file edit in a chat and its subagents, oldest first, for the Changes view.
+// Edits on a branch that a rewind or in-place edit left behind don't count.
+const editKey = (f) => (/^[a-z]:/i.test(f) ? f.replace(/\//g, '\\').toLowerCase() : f);
+function chatEdits(s) {
+  const dead = deadBranches(s);
+  const out = [];
+  for (const a of [null, ...(s.subagents || [])]) {
+    for (const m of a ? a.messages : s.messages) {
+      if (m.role !== 'assistant' || (!a && dead?.has(m.uuid))) continue;
+      m.tools.forEach((t, k) => { if (t.stat && !/[\\/]\.claude[\\/]/.test(t.stat.file)) out.push({ a, m, t, k }); });
+    }
+  }
+  return out.sort((x, y) => (x.m.ts || '').localeCompare(y.m.ts || ''));
+}
+function chatChanges(s) {
+  const files = new Map();
+  for (const { t, m } of chatEdits(s)) {
+    const key = editKey(t.stat.file);
+    const f = files.get(key) || { key, file: t.stat.file, add: 0, del: 0, edits: 0, ts: m.ts };
+    f.add += t.stat.add || 0; f.del += t.stat.del || 0; f.edits++; f.ts = m.ts;
+    files.set(key, f);
+  }
+  const list = [...files.values()].sort((a, b) => a.key.localeCompare(b.key));
+  return { cwd: s.cwd, files: list, add: list.reduce((n, f) => n + f.add, 0), del: list.reduce((n, f) => n + f.del, 0) };
+}
+// Long inputs are clipped in the index; read the whole ones back from the transcript.
+async function fullToolInputs(file, ids) {
+  const found = new Map();
+  if (!file || !ids.size) return found;
+  let rest = '';
+  try {
+    for await (const chunk of fs.createReadStream(file, { encoding: 'utf8', highWaterMark: 1 << 20 })) {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        if (!line.includes('"tool_use"') || ![...line.matchAll(/"id":"([^"]+)"/g)].some((x) => ids.has(x[1]))) continue;
+        try {
+          for (const b of JSON.parse(line).message?.content || []) if (b.type === 'tool_use' && ids.has(b.id)) found.set(b.id, JSON.stringify(b.input));
+        } catch { /* half-written line */ }
+      }
+      if (found.size === ids.size) break;
+    }
+  } catch { /* transcript moved: keep the clipped inputs */ }
+  return found;
+}
+// One pass over the transcripts per chat (not per file) for all the clipped edit inputs.
+const fullInputCache = new WeakMap();
+function fullEditInputs(s, edits) {
+  let c = fullInputCache.get(s);
+  if (c?.n === edits.length) return c.p;
+  const clipped = new Map(); // transcript file -> tool ids
+  for (const { a, t } of edits) {
+    if (!/…\[truncated \d+ chars\]$/.test(t.input)) continue;
+    const f = a ? path.join(s.file.slice(0, -'.jsonl'.length), 'subagents', `agent-${a.agentId}.jsonl`) : s.file;
+    if (!clipped.has(f)) clipped.set(f, new Set());
+    clipped.get(f).add(t.id);
+  }
+  c = { n: edits.length, p: (async () => {
+    const full = new Map();
+    for (const [f, ids] of clipped) for (const [id, inp] of await fullToolInputs(f, ids)) full.set(id, inp);
+    return full;
+  })() };
+  fullInputCache.set(s, c);
+  return c.p;
+}
+async function fileEdits(s, key) {
+  const all = chatEdits(s);
+  const full = await fullEditInputs(s, all);
+  const edits = all.filter((x) => editKey(x.t.stat.file) === key);
+  return {
+    file: edits[0]?.t.stat.file || key,
+    edits: edits.map(({ a, m, t, k }) => ({ i: m.i, k, name: t.name, ts: m.ts, sub: a?.agentId, sub_description: a?.description, add: t.stat.add || 0, del: t.stat.del || 0, input: full.get(t.id) || t.input })),
   };
 }
 
@@ -490,6 +566,13 @@ async function handle(req, res) {
     const s = index.get(m[1]);
     if (!s) return json(res, 404, { error: 'not found' });
     return json(res, 200, chatDetails(s));
+  }
+  // Changes: every file the chat changed; ?file=<key> gives that file's edits with full inputs.
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/changes$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'not found' });
+    const key = url.searchParams.get('file');
+    return json(res, 200, key ? await fileEdits(s, key) : chatChanges(s));
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/entry\/(\d+)$/))) {
     const s = index.get(m[1]);

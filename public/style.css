@@ -429,8 +429,23 @@ details.tool.err summary { color: var(--err); }
 .fcAll { justify-content: flex-start; padding-top: 10px !important; padding-bottom: 12px !important; }
 .fcAll .add { margin-left: 4px; }
 .fcDiff { padding: 4px 16px 10px 44px; }
-pre.diff { margin: 4px 0; padding: 8px 10px; background: var(--code); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.45 var(--mono); max-height: 420px; overflow: auto; white-space: pre; }
-pre.diff .al { color: #3fb950; } pre.diff .dl { color: #f85149; }
+/* line diffs: context plain, removed lines red, added green, changed words marked */
+.diff { margin: 4px 0; background: var(--code); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.5 var(--mono); max-height: 420px; overflow: auto; --d-add: #3fb950; --d-del: #f85149; }
+.dRows { min-width: max-content; padding: 4px 0; }
+.dr { display: flex; white-space: pre; }
+.dr .ds { flex: 0 0 auto; box-sizing: content-box; width: 1.5ch; padding: 0 4px 0 8px; text-align: center; color: var(--muted); user-select: none; }
+.dr .dn { flex: 0 0 auto; box-sizing: content-box; min-width: 3ch; padding: 0 6px 0 8px; text-align: right; color: var(--muted); opacity: .7; user-select: none; }
+.dr .dc { padding-right: 14px; }
+.dr.add { background: color-mix(in srgb, var(--d-add) 14%, transparent); }
+.dr.del { background: color-mix(in srgb, var(--d-del) 14%, transparent); }
+.dr.add .ds { color: var(--d-add); } .dr.del .ds { color: var(--d-del); }
+.dr mark { color: inherit; border-radius: 3px; }
+.dr.add mark { background: color-mix(in srgb, var(--d-add) 34%, transparent); }
+.dr.del mark { background: color-mix(in srgb, var(--d-del) 34%, transparent); }
+.dFold { display: block; width: 100%; margin: 2px 0; padding: 3px 12px; border: 0; border-radius: 0; text-align: left; font: 11.5px/1.5 system-ui, sans-serif; color: var(--muted); background: color-mix(in srgb, var(--text) 5%, transparent); }
+.dFold:hover { color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent); }
+.dFold:active { transform: none; }
+.dMore { padding: 4px 12px; color: var(--muted); font-family: system-ui, sans-serif; font-size: 11.5px; }
 .askLine summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 15px; }
 .askLine summary::-webkit-details-marker { display: none; }
 .askLine summary svg { width: 15px; height: 15px; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
@@ -677,3 +692,83 @@ a.kv.link:hover { background: var(--panel2); }
 .cmdCard .memEdit { width: 100%; min-height: 220px; margin-top: 6px; font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
 .cmdCard .memBtns { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
 .cmdCard .memMsg { color: var(--muted); font-size: 12.5px; }
+
+/* ---------- chapters: a heading in the transcript, dashes and a list in its left margin ---------- */
+.chapter { max-width: 760px; margin: 28px auto 8px; }
+.chapter h3 { margin: 0; font-size: 15.5px; font-weight: 650; line-height: 1.4; letter-spacing: -.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.chapter h3 + h3 { margin-top: 10px; }
+.toc { position: absolute; left: 8px; z-index: 6; width: 26px; pointer-events: none; }
+#viewer.has-toc #transcript { padding-left: 38px; }
+.tocDashes { list-style: none; margin: 0; padding: 4px; max-height: 100%; overflow: hidden; width: max-content; pointer-events: auto; cursor: pointer; }
+.tocDashes li { height: 8px; display: flex; align-items: center; }
+.tocDashes span { display: block; height: 2px; width: 14px; border-radius: 2px; background: color-mix(in srgb, var(--text) 20%, transparent); transform: scaleX(.64); transform-origin: left; transition: transform .15s, background-color .15s; }
+.tocDashes li.on span { transform: none; background: color-mix(in srgb, var(--text) 60%, transparent); }
+.tocPop { position: absolute; left: 0; top: 0; min-width: 232px; max-width: min(320px, calc(100vw - 32px)); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box;
+  background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 6px;
+  visibility: hidden; opacity: 0; transform: translateX(-4px); transition: opacity .15s, transform .15s, visibility .15s; pointer-events: none; }
+@media (hover: hover) { .toc:hover .tocPop { visibility: visible; opacity: 1; transform: none; pointer-events: auto; } }
+.toc.open .tocPop, .toc:focus-within .tocPop { visibility: visible; opacity: 1; transform: none; pointer-events: auto; }
+.tocList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.tocList button { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: center; width: 100%; padding: 6px 8px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 13.5px; line-height: 1.35; }
+.tocList button:hover, .tocList button:focus-visible { background: var(--panel2); color: var(--text); }
+.tocList button.on { color: var(--text); }
+.tocList i { display: block; height: 2px; width: 9px; border-radius: 2px; background: color-mix(in srgb, var(--text) 20%, transparent); }
+.tocList button.on i { width: 14px; background: color-mix(in srgb, var(--text) 60%, transparent); }
+.tTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tSum { display: none; grid-column: 2; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.tocTip { position: absolute; z-index: 40; max-width: 280px; box-sizing: border-box; background: var(--raise); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 8px 11px; font-size: 12.5px; line-height: 1.4; display: flex; flex-direction: column; gap: 3px; pointer-events: none; }
+.tocTip span { color: var(--muted); }
+/* Touch: no hover, so the list rows are taller and show their summaries. */
+@media (hover: none) {
+  .tocList button { padding: 9px 10px; font-size: 14.5px; }
+  .tocList .tTitle { white-space: normal; }
+  .tSum { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+}
+@media (max-width: 759px) {
+  .toc { left: 1px; }
+  #viewer.has-toc #transcript { padding-left: 20px; }
+  .tocDashes { padding: 4px 3px; }
+  .tocDashes span { width: 9px; }
+  .tocPop { left: 4px; }
+}
+
+/* ---------- Changes: every file Claude changed in the chat ---------- */
+.changes { position: absolute; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; min-height: 0; }
+.chHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.chTitleWrap { flex: 1; min-width: 0; }
+.chHead h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.chHead .pill { background: transparent; cursor: pointer; }
+.changes .add { color: #3fb950; font-variant-numeric: tabular-nums; }
+.changes .del { color: #f85149; font-variant-numeric: tabular-nums; margin-left: 6px; }
+#changesSum { font-size: 12.5px; }
+#changesSum .add { margin-left: 4px; }
+.chBody { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px 40px; }
+.chFile { max-width: 900px; margin: 0 auto 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.chFile summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px; cursor: pointer; font-size: 14px; }
+.chFile summary::-webkit-details-marker { display: none; }
+.chFile summary:hover { background: var(--panel2); }
+.chFile .chev { width: 14px; height: 14px; flex-shrink: 0; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
+.chFile[open] .chev { transform: none; }
+.chName { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 60%; }
+.chDir { color: var(--muted); font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chFile .fill, .chEditHead .fill { flex: 1; }
+.chCount { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.chFile summary .add, .chFile summary .del { white-space: nowrap; }
+.chEdits { border-top: 1px solid var(--border); padding: 10px 14px 14px; }
+.chEdit + .chEdit { margin-top: 14px; }
+.chEditHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; margin-bottom: 2px; }
+.chEdits .diff { max-height: 70vh; }
+.chSub { color: var(--muted); }
+.chJump { all: unset; cursor: pointer; color: var(--link); font-size: 12px; }
+.chJump:hover { text-decoration: underline; }
+.chEmpty { text-align: center; padding: 56px 16px; }
+.chEmpty p { margin: 6px 0 0; }
+.dAllChanges { width: 100%; margin-top: 8px; }
+.entry.act.flash { animation: flash 2.2s ease-out; border-radius: 10px; }
+@media (max-width: 759px) {
+  .chBody { padding: 12px 10px 32px; }
+  .chFile summary { padding: 10px 12px; gap: 6px; }
+  .chCount { display: none; }
+  .chEdits { padding: 8px 10px 12px; }
+}
+.chGroup { max-width: 900px; margin: 22px auto 8px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
