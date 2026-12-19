@@ -63,10 +63,31 @@ function noteUsage(info) {
   const w = info?.unifiedWindows;
   if (!w || (!w.five_hour && !w.seven_day)) return;
   const pick = (x) => (x ? { utilization: Number(x.utilization) || 0, resetsAt: Number(x.resetsAt) || null, status: x.status || null } : null);
-  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), status: info.status || null, at: new Date().toISOString() };
+  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), extra: usage?.extra || [], status: info.status || null, at: new Date().toISOString() };
   fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
 }
 onRateLimit(noteUsage);
+// Live numbers straight from Claude Code's /usage on the PC (what the desktop app shows).
+function parseUsageText(text) {
+  const row = (re) => { const m = re.exec(text); return m ? { utilization: Number(m[1]) / 100, resetsLabel: m[2].trim() } : null; };
+  const five = row(/^Current session: (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/m);
+  const week = row(/^Current week \(all models\): (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/m);
+  const extra = [...text.matchAll(/^Current week \(([^)]+)\): (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/gm)]
+    .filter((m) => m[1] !== 'all models').map((m) => ({ name: m[1], utilization: Number(m[2]) / 100, resetsLabel: m[3].trim() }));
+  return five || week ? { five_hour: five, seven_day: week, extra, at: new Date().toISOString(), live: true } : null;
+}
+let usageFetch = null, usageFetchedAt = 0;
+function refreshLiveUsage() {
+  if (usageFetch || Date.now() - usageFetchedAt < 60e3) return;
+  usageFetchedAt = Date.now();
+  let got = null;
+  usageFetch = runOnPc({ id: crypto.randomUUID(), kind: 'usage', pcId: 'default' }, { onLine: (o) => { if (o.type === 'chatlens_usage') got = o; }, onStatus: () => {} })
+    .then(() => {
+      const u = got?.ok && parseUsageText(got.text || '');
+      if (u) { usage = u; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
+    }, () => {})
+    .finally(() => { usageFetch = null; });
+}
 
 // ---------- conversation store ----------
 let conversations = [];
@@ -343,6 +364,11 @@ async function handle(req, res) {
     const newest = pcList.filter((x) => x.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync))[0];
     if (pcs && newest) sync = { at: newest.lastSync, from: newest.name };
     return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
+  }
+  if (p === '/api/usage') {
+    refreshLiveUsage();
+    if (url.searchParams.has('wait') && usageFetch) await usageFetch;
+    return json(res, 200, usage || {});
   }
   if (p === '/api/chats') {
     await index.ensureFresh();
