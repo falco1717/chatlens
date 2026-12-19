@@ -669,7 +669,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
   }
   if (e.role === 'assistant') {
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('');
-    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="linkish" data-copy="${e.i}">Copy</button><button type="button" class="linkish retryBtn" data-retry="${e.i}" title="Send your last message again and replace this reply">Retry</button></div>` : ''}`;
+    return `<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.error ? '<div class="err">API error</div>' : ''}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths.
@@ -678,7 +678,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
     return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
   if (e.role === 'summary') return `<details class="tool compactSum"><summary>Compacted the session</summary><div class="body">${md(e.text)}</div></details>`;
-  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions">${e.parent ? `<button type="button" class="linkish" data-msg-edit="${e.i}" title="Change this message; sending replaces it and everything after it in this chat">Edit</button><button type="button" class="linkish" data-msg-rewind="${e.i}" title="Go back to before this message: the conversation, the files Claude changed, or both">Rewind</button>` : ''}<button type="button" class="linkish editMsg" data-edit="${e.i}" title="Start a new branch chat from before this message; this chat stays as it was">Fork</button><button type="button" class="linkish" data-copy="${e.i}">Copy</button></div>` : ''}${head}`;
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork: a new chat from before this message" aria-label="Fork"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to before this message" aria-label="Rewind"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit" aria-label="Edit"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 // Pick the most telling field of a tool input for the one-line header.
@@ -2359,8 +2359,9 @@ function renderUsage(u) {
   ring.classList.toggle('warn', worst >= 0.75 && worst < 0.9);
   ring.classList.toggle('crit', worst >= 0.9 || u.status === 'rejected');
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
-  const row = (label, x) => x ? `<div class="urow"><span>${label}</span><b>${pct(x.utilization)} used</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div><div class="ureset">${esc(fmtReset(x.resetsAt))}${x.status && x.status !== 'allowed' ? ' · ' + esc(x.status.replace(/_/g, ' ')) : ''}</div>` : '';
-  pop.innerHTML = row('5-hour limit', u.five_hour) + row('Weekly limit', u.seven_day) + `<div class="uat">As of ${esc(fmtShort(u.at))}, from the last reply</div>`;
+  const row = (label, x) => x ? `<div class="urow"><span>${esc(label)}</span><em>${esc(resetText(x))}</em><b>${pct(x.utilization)}</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div>` : '';
+  const stale = Date.now() - new Date(u.at) > 5 * 60e3;
+  pop.innerHTML = '<div class="utitle">Your usage limits</div>' + row('5-hour limit', u.five_hour) + row('Weekly · all models', u.seven_day) + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + (stale ? `<div class="uat">As of ${esc(fmtShort(u.at))}</div>` : '');
   ring.setAttribute('aria-label', `Plan usage: 5-hour ${pct(f)}, weekly ${pct(w)}`);
   ring.title = '';
 }
@@ -2368,7 +2369,8 @@ $('#usageRing').addEventListener('mouseenter', () => $('#usagePop').classList.re
 $('#usageRing').addEventListener('mouseleave', () => $('#usagePop').classList.add('hidden'));
 $('#usageRing').addEventListener('click', (e) => { e.stopPropagation(); $('#usagePop').classList.toggle('hidden'); });
 document.addEventListener('click', (e) => { if (!e.target.closest('#usagePop, #usageRing')) $('#usagePop').classList.add('hidden'); });
-async function refreshUsage() { try { const s = await api('/api/status'); renderUsage(s.usage); } catch { /* offline */ } }
+async function refreshUsage(wait) { try { renderUsage(await api('/api/usage' + (wait ? '?wait=1' : ''))); } catch { /* offline */ } }
+$('#usageRing').addEventListener('mouseenter', () => refreshUsage());
 setInterval(() => { if (document.visibilityState === 'visible') refreshUsage(); }, 60000);
 refreshUsage();
 
@@ -2448,12 +2450,11 @@ function beginRewind(e, kind, files) {
   const bar = $('#editBar');
   bar.innerHTML = kind === 'edit'
     ? `<b>Editing your message.</b> Sending replaces it, and everything after it, in this chat.
-       <label class="editFiles"><input type="checkbox" id="rewindFiles"> Also put files back the way they were at this message</label>
        <button type="button" class="linkish" data-rewind-cancel>Cancel</button>`
-    : `<b>Rewound to before this message.</b> Your next message continues from here and replaces what's dimmed${files ? '; the files are back the way they were' : ''}.
+    : `<b>Rewound to before this message.</b> Your next message continues from here and replaces what's dimmed.
+       <button type="button" class="linkish" data-rewind-files-too title="Put the files Claude changed back the way they were at this message (can't be undone)">Put files back too</button>
        <button type="button" class="linkish" data-rewind-cancel>Undo</button>`;
   bar.classList.remove('hidden');
-  const cb = $('#rewindFiles'); if (cb) cb.onchange = () => { if (state.rewind) state.rewind.files = cb.checked; };
   $('#reply').value = e.text || ''; autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
   $('#reply').focus();
 }
@@ -2463,47 +2464,36 @@ function endRewind(keepText) {
   document.querySelectorAll('#transcript .afterEdit').forEach((el) => el.classList.remove('afterEdit'));
   if (!keepText) { $('#reply').value = ''; autoGrow($('#reply')); updateSendButton(); }
 }
-async function rewindFiles(e) {
-  replyNotice('Putting files back the way they were at that message…');
+async function rewindFiles(e, quiet) {
+  if (!quiet) replyNotice('Putting files back the way they were at that message…');
   try {
     await api('/api/rewind-files', { method: 'POST', body: JSON.stringify({ session_id: state.chat.session_id, message_uuid: e.uuid }) });
-    replyNotice('<b>Files put back</b> the way they were at that message.', true);
+    if (!quiet) replyNotice('<b>Files put back</b> the way they were at that message.', true); else $('#replyNotice').classList.add('hidden');
     return true;
   } catch (err) {
+    if (quiet) { $('#replyNotice').classList.add('hidden'); return false; } // nothing to put back (no checkpoint): just the conversation
     replyNotice(`<b>Files not put back.</b> ${esc(err.message)}${/not enabled|no file checkpoint/i.test(err.message) ? ' That message has no file checkpoint (replies ChatLens ran before Dec 18 kept none).' : ''}`, true);
     return false;
   }
 }
-function rewindMenu(btn, e) {
-  document.querySelector('.rewindMenu')?.remove();
-  const m = document.createElement('div');
-  m.className = 'rewindMenu';
-  m.innerHTML = `<button type="button" data-rw="both">Restore conversation and code</button>
-    <button type="button" data-rw="conv">Restore conversation only</button>
-    <button type="button" data-rw="code">Restore code only</button>
-    <div class="rwNote">Goes back to before this message. Code means the files Claude changed after it.</div>`;
-  btn.closest('.uActions').after(m);
-  m.onclick = async (ev) => {
-    const b = ev.target.closest('[data-rw]'); if (!b) return;
-    m.remove();
-    if (b.dataset.rw === 'code') return rewindFiles(e);
-    if (b.dataset.rw === 'both' && !(await rewindFiles(e))) return;
-    beginRewind(e, 'rewind', b.dataset.rw === 'both');
-  };
-}
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-msg-edit], [data-msg-rewind], [data-copy], [data-retry], [data-rewind-cancel]');
-  if (!t) { if (!ev.target.closest('.rewindMenu')) document.querySelector('.rewindMenu')?.remove(); return; }
+  const t = ev.target.closest('[data-msg-edit], [data-msg-rewind], [data-copy], [data-retry], [data-rewind-cancel], [data-rewind-files-too]');
+  if (!t) return;
   const chat = state.chat; if (!chat) return;
   if (t.dataset.rewindCancel !== undefined) return endRewind(false);
+  if (t.dataset.rewindFilesToo !== undefined) {
+    const r = state.rewind, re = r && chat.entries[r.i];
+    if (re && await rewindFiles(re)) t.replaceWith(document.createTextNode('Files put back.'));
+    return;
+  }
   const e = chat.entries[Number(t.dataset.msgEdit ?? t.dataset.msgRewind ?? t.dataset.copy ?? t.dataset.retry)];
   if (!e) return;
   if (t.dataset.copy !== undefined) {
-    try { await navigator.clipboard.writeText(e.text || ''); t.textContent = 'Copied'; setTimeout(() => (t.textContent = 'Copy'), 1500); } catch { replyNotice('The browser blocked copying.'); }
+    try { await navigator.clipboard.writeText(e.text || ''); t.classList.add('copied'); t.title = 'Copied'; setTimeout(() => { t.classList.remove('copied'); t.title = 'Copy'; }, 1500); } catch { replyNotice('The browser blocked copying.'); }
     return;
   }
   if (t.dataset.msgEdit !== undefined) return beginRewind(e, 'edit', false);
-  if (t.dataset.msgRewind !== undefined) return rewindMenu(t, e);
+  if (t.dataset.msgRewind !== undefined) return beginRewind(e, 'rewind', false);
   if (t.dataset.retry !== undefined) {
     // your last message before this reply, sent again from just before it
     const u = [...chat.entries].slice(0, e.i).reverse().find((x) => x.role === 'user' && !x.meta && !x.dead && x.uuid);
@@ -2548,3 +2538,27 @@ $('#reply').addEventListener('keydown', (ev) => {
 }, true);
 document.addEventListener('click', (ev) => { const b = ev.target.closest('#slashMenu [data-cmd]'); if (b) pickSlash(b.dataset.cmd); });
 (async () => { try { const s = await api('/api/status'); state.commands = s.commands || []; } catch { state.commands = []; } })();
+
+// "2 days ago", like the desktop app's message row
+function agoText(iso) {
+  if (!iso) return '';
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} hours ago`.replace(/^1 hours/, '1 hour');
+  const d = Math.round(s / 86400);
+  return d === 1 ? 'yesterday' : d < 30 ? `${d} days ago` : new Date(iso).toLocaleDateString();
+}
+// "Resets at 4:20 AM" (today) or "Resets Sat 5:00 PM"; from a time or from /usage's "Dec 19, 4:20am"
+function resetText(x) {
+  let d = x.resetsAt ? new Date(x.resetsAt * 1000) : null;
+  const m = !d && /^([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(x.resetsLabel || '');
+  if (m) {
+    const now = new Date();
+    d = new Date(`${m[1]} ${m[2]} ${now.getFullYear()} ${m[3]}:${m[4] || '00'} ${m[5]}`);
+    if (d - now < -180 * 86400e3) d.setFullYear(now.getFullYear() + 1);
+  }
+  if (!d || isNaN(d)) return x.resetsLabel ? 'Resets ' + x.resetsLabel : '';
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? `Resets at ${time}` : `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+}

@@ -638,3 +638,22 @@ a.kv.link:hover { background: var(--panel2); }
 .slashMenu button { display: flex; gap: 10px; width: 100%; background: transparent; border: 0; justify-content: flex-start; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; }
 .slashMenu button span { color: var(--muted); font-size: 12.5px; }
 .slashMenu button.on, .slashMenu button:hover { background: var(--panel2); }
+
+/* message rows like the desktop app: time · fork · rewind · edit · copy */
+.uActions { align-items: center; gap: 2px; }
+.uActions .msgWhen { font-size: 12px; color: var(--muted); margin-right: 6px; }
+.iconBtn { width: 28px; height: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 7px; }
+.iconBtn:hover { background: var(--panel2); color: var(--text); }
+.iconBtn svg { width: 16px; height: 16px; }
+.aActions { gap: 2px; }
+/* usage popup like the desktop app's */
+.usagePop { width: 330px; }
+.usagePop .utitle { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+.usagePop .urow { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; }
+.usagePop .utitle + .urow { margin-top: 0; }
+.usagePop .urow span { color: var(--text); flex: 1; }
+.usagePop .urow em { font-style: normal; color: var(--muted); font-size: 12.5px; }
+.usagePop .urow b { font-weight: 500; color: var(--muted); font-size: 12.5px; min-width: 32px; text-align: right; }
+.usagePop .ubar { height: 4px; margin: 6px 0 0; }
+.usagePop .ubar i { background: #3b82f6; }
+.iconBtn.copied { color: #22c55e; }

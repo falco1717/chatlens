@@ -283,6 +283,17 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
 
 // File checkpoints (so a later edit can put files back) are off for scripted runs unless asked for.
 const CHECKPOINT_ENV = { ...process.env, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' };
+// Claude Code's /usage: the plan's live limits. Makes no model call and costs nothing.
+function readUsage(exe, cwd) {
+  return new Promise((resolve) => {
+    const p = spawn(exe, ['-p', '--no-session-persistence', '--output-format', 'json'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('error', (e) => resolve({ ok: false, detail: e.message }));
+    p.on('close', () => { try { const j = JSON.parse(out); resolve({ ok: !j.is_error, text: String(j.result || '') }); } catch { resolve({ ok: false, detail: out.slice(-300) }); } });
+    p.stdin.end('/usage');
+  });
+}
 // Put files back the way they were at a message (Claude Code's own file checkpoints), then exit.
 function restoreFilesAt(exe, sessionId, userMessageId, cwd) {
   return new Promise((resolve) => {
@@ -354,6 +365,12 @@ async function takeOver(sessionId, { answering = false } = {}) {
 async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
+  // The plan's live usage limits (Claude Code's /usage).
+  if (job.kind === 'usage') {
+    const r = await readUsage(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', os.homedir());
+    await send({ type: 'chatlens_usage', ...r });
+    return send({ type: 'chatlens_exit', code: 0 });
+  }
   // Put files back the way they were at one of your messages (code-only rewind).
   if (job.kind === 'rewind-files') {
     const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.user, job.cwd);
