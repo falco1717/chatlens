@@ -842,7 +842,10 @@ async function tail() {
   if (!chat || chat.subagent) return;
   try {
     // A chat just started here (a fork) shows a stand-in history until its own transcript exists.
-    const r = await api(`/api/chat/${chat.session_id}/tail?from=${chat._new ? 0 : chat.entries.length}`);
+    // After an edit or rewind sent from here, the entries it replaced are fetched again (they now show as replaced).
+    const p0 = state.pending?.sessionId === chat.session_id ? state.pending : null;
+    const from = chat._new ? 0 : p0?.rewoundAt != null ? Math.min(chat.entries.length, p0.rewoundAt + 2) : chat.entries.length;
+    const r = await api(`/api/chat/${chat.session_id}/tail?from=${from}`);
     if (state.chat !== chat) return;
     if (chat._new) { if (r.total) adoptNewChat(chat, r); settlePending(); }
     else {
@@ -1522,7 +1525,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   if (rw) { endRewind(true); for (let k = rw.i; k < state.rendered; k++) removeEntryEls(k); state.rendered = Math.min(state.rendered, rw.i); regroup(); }
   else renderMore(chat.entries.length); // show everything up to now
   const reply = { role: 'assistant', text: '', tools: [], _live: true };
-  const p = { sessionId, conv, text, reply, asMe, files, startTotal: rw ? rw.i : chat.entries.length, status: `Sending to ${PC()}…`, done: false, history: [], queued: [] };
+  const p = { sessionId, conv, text, reply, asMe, files, startTotal: rw ? rw.i : chat.entries.length, rewoundAt: rw ? rw.i : undefined, status: `Sending to ${PC()}…`, done: false, history: [], queued: [] };
   state.pending = p;
   drawPending(true);
   setReplyBusy(true);
