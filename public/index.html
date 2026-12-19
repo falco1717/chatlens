@@ -106,8 +106,12 @@
             <span id="findCount" class="muted"></span>
           </label>
           <select id="subagent" aria-label="Subagent"></select>
-          <label class="pill"><input type="checkbox" id="showTools"> expand tools</label>
-          <label class="pill"><input type="checkbox" id="showMeta"> system</label>
+          <select id="viewMode" class="ghost" aria-label="Transcript view" title="Transcript view (Ctrl+O)">
+            <option value="normal">Normal</option>
+            <option value="focus">Focus</option>
+            <option value="thinking">Thinking</option>
+            <option value="verbose">Verbose</option>
+          </select>
         </div>
       </header>
       <div id="transcript"></div>
@@ -125,6 +129,9 @@
         <div id="changesBody" class="chBody"></div>
       </section>
       <button id="jumpEnd" class="fab hidden" aria-label="Jump to latest"><svg><use href="#i-down"/></svg></button>
+      <button type="button" id="newPill" class="newPill hidden">New messages</button>
+      <div id="viewAnnounce" class="viewAnnounce hidden" role="status" aria-live="polite"></div>
+      <div id="turnBox" class="turnBox hidden" data-turn-box></div>
       <form id="replyBar" class="composer hidden" autocomplete="off">
         <div id="cmdCard" class="notice cmdCard closable hidden"></div>
         <div id="replyNotice" class="notice hidden"></div>
@@ -264,6 +271,17 @@
           <label class="setRow"><span><b>Notification sound</b><small>Plays when a notification appears.</small></span>
             <select id="notifySound"><option value="system">System sound</option><option value="none">None</option></select></label>
           <p class="muted small">For chats you aren't looking at, including ones running in the desktop app. The badge is a count in this tab's title, like "(2) ChatLens", until you open those chats. Banners need the switch above and keep this page open in a tab; clicking one opens the chat.</p>
+        </section>
+        <section>
+          <h4>Transcript</h4>
+          <label class="pill"><input type="checkbox" id="setNextSteps"> Summary and next steps</label>
+          <p class="muted small">Show Claude's short summary and suggested next steps after Claude finishes.</p>
+          <label class="setRow"><span>Default transcript view</span><select id="setView">
+            <option value="normal">Normal</option><option value="focus">Focus</option><option value="thinking">Thinking</option><option value="verbose">Verbose</option>
+          </select></label>
+          <label class="setRow"><span>Transcript width</span><select id="setWidth">
+            <option value="narrow">Narrow</option><option value="medium">Medium</option><option value="wide">Wide</option>
+          </select></label>
         </section>
         <section id="pcsSection" class="hidden">
           <h4>PCs</h4>

@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ChatIndex, renderForModel, deadBranches } from './lib/indexer.mjs';
+import { ChatIndex, renderForModel, deadBranches, editedPrompts } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, answerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
@@ -246,14 +246,17 @@ function viewEntry(m) {
   if (viewEntry.dead?.has(m.uuid)) e.dead = true;
   if (m.role === 'assistant') {
     e.text = m.text; e.error = m.error || undefined;
+    // Thinking: how long it took and its first line; the rest is fetched when opened.
+    if (m.thought) e.think = { ms: m.thinkMs || 0, head: (m.thinking || '').trim().split('\n')[0].slice(0, 160), len: (m.thinking || '').length };
     if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
   } else if (m.role === 'tool') {
     e.text = clip(m.text, 400); e.more = m.text.length > 400 || undefined; e.isError = m.isError || undefined; e.toolUseId = m.toolUseId || undefined;
   } else if (m.role === 'user') {
     e.text = m.meta ? clip(m.text, 2000) : m.search; e.meta = m.meta || undefined; e.from = m.from || undefined;
     if (!m.meta && m.uuid) { e.uuid = m.uuid; e.parent = m.parent || undefined; }
+    if (viewEntry.edited?.has(m.uuid)) e.edited = true;
     if (m.img) e.imgs = m.img.types.length;
-  } else e.text = m.text;
+  } else { e.text = m.text; if (m.compact) e.compact = m.compact; }
   return e;
 }
 
@@ -400,7 +403,22 @@ async function fileEdits(s, key) {
 }
 
 // viewEntry marks entries an in-place edit or rewind replaced.
-function withDead(s, fn) { viewEntry.dead = s ? deadBranches(s) : null; try { return fn(); } finally { viewEntry.dead = null; } }
+function withDead(s, fn) { viewEntry.dead = s ? deadBranches(s) : null; viewEntry.edited = s ? editedPrompts(s) : null; try { return fn(); } finally { viewEntry.dead = viewEntry.edited = null; } }
+// "Forked from …" in a fork, and "Forked here" where other chats branched off this one.
+function forkInfo(s) {
+  let byUuid = null;
+  const at = (x) => {
+    if (!x.forkAt) return null;
+    byUuid ||= new Map(s.messages.map((m) => [m.uuid, m.i]));
+    for (let u = x.forkAt, guard = 0; u && guard < 1e5; u = s.links?.get(u), guard++) if (byUuid.has(u)) return byUuid.get(u);
+    return null;
+  };
+  const parent = s.forkOf ? index.get(s.forkOf) : null;
+  return {
+    fork: s.forkOf ? { of: s.forkOf, title: parent?.title || null, start: s.forkStart ?? null } : null,
+    forks: index.sessions().filter((x) => x.forkOf === s.id && x.id !== s.id).map((x) => ({ session_id: x.id, title: x.title, at: at(x) })).filter((x) => x.at != null),
+  };
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Commands Claude Code offers (from the start of each reply on the PC), for the reply box's / menu.
@@ -568,6 +586,7 @@ async function handle(req, res) {
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
+      ...(sub ? {} : forkInfo(s)),
       entries: withDead(sub ? null : s, () => (url.searchParams.has('end') ? target.messages.slice(0, Number(url.searchParams.get('end')) || 0) : target.messages).map(viewEntry)),
     });
   }
