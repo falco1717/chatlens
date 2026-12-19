@@ -12,6 +12,7 @@ import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, sug
 import { runOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
+import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CHATLENS_PORT || 4477);
@@ -184,6 +185,28 @@ setInterval(() => { // forget finished turns after 15 minutes
   cleanBridge().catch(() => {});
   uploads.clean().catch(() => {});
 }, 60e3).unref();
+
+// ---------- sidebar state (pins, archive, unread, sections, renames) ----------
+const sidebar = new SidebarState(DATA);
+// What replies run from here say about a chat: running, waiting on a permission card, failed.
+function turnFacts() {
+  const out = new Map();
+  for (const c of conversations) {
+    if (c.mode !== 'pc' || !c.sessionId) continue;
+    const t = turns.get(c.id);
+    const f = out.get(c.sessionId) || {};
+    if (t && !t.done) { f.running = true; if (t.prompts?.size) f.prompts = [...t.prompts.values()]; }
+    const last = c.messages?.at(-1);
+    if (last?.role === 'assistant' && last.error && last.error !== 'Stopped.' && !(t && !t.done)) { f.error = last.error; f.errorAt = c.updated; }
+    out.set(c.sessionId, f);
+  }
+  return out;
+}
+const sidebarCtx = {
+  state: sidebar, index, json, readBody, pcJob, liveSessions: () => liveSessions(),
+  // A name given here, until the desktop app names the chat again after it.
+  titleOf: (s) => { const t = sidebar.s.titles[s.id], d = s.desktop; return t?.title && (!d?.title || !d.titleAt || Date.parse(t.at) >= d.titleAt) ? t.title : s.title; },
+};
 
 function attach(req, res, t, from) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -390,8 +413,13 @@ async function handle(req, res) {
       if (l) x.live = { status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop' };
     });
     r.live_at = live.at; r.live_stale = live.stale;
+    const facts = turnFacts();
+    decorateRows(r.items, { state: sidebar, sessions: new Map(index.sessions().map((s) => [s.id, s])), live: live.sessions, facts: (id) => facts.get(id), titleOf: sidebarCtx.titleOf });
+    r.sections = sidebar.s.sections;
+    retryTitles(sidebarCtx, live.sessions);
     return json(res, 200, r);
   }
+  if (p === '/api/sidebar' || p.startsWith('/api/sidebar/')) return handleSidebar(req, res, p, sidebarCtx);
   if (p === '/api/projects') return json(res, 200, index.projects());
   if (p === '/api/uploads' && req.method === 'POST') {
     try {
@@ -458,7 +486,7 @@ async function handle(req, res) {
     const target = sub ? s.subagents?.find((a) => a.agentId === sub) : s;
     if (!target) return json(res, 404, { error: 'subagent not found' });
     return json(res, 200, {
-      session_id: s.id, title: s.title, project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
+      session_id: s.id, title: sidebarCtx.titleOf(s), project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
       // ChatLens's own choice for this chat; model and effort start from the desktop app's, permissions never do.
       settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions' },
@@ -581,6 +609,20 @@ async function handle(req, res) {
     const fork = msg.parent ? { from: s.id, at: msg.parent, user: msg.uuid, restoreFiles: body.restore_files === true } : null;
     const c = { id: crypto.randomUUID(), title: '⇢ ' + (s.title || 'Edited chat').slice(0, 60) + ' (edited)', mode: 'pc', sessionId: id, sourceId: id, cwd: s.cwd, pc: s.pc || null,
       newSession: true, startedHere: true, editOf: { session: s.id, message: msg.uuid }, fork, created: now, updated: now, messages: [] };
+    conversations.push(c); save();
+    return json(res, 200, c);
+  }
+  // Fork the whole chat (sidebar menu): a new chat with everything so far; it starts with your first message.
+  if (p === '/api/fork-session' && req.method === 'POST') {
+    const body = await readBody(req);
+    const s = index.get(String(body.session_id || ''));
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    const last = [...s.messages].reverse().find((x) => x.uuid && !x.sidechain);
+    if (!last) return json(res, 409, { error: 'That chat has nothing to fork yet.' });
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const c = { id: crypto.randomUUID(), title: '⇢ ' + (sidebarCtx.titleOf(s) || 'Chat').slice(0, 60) + ' (fork)', mode: 'pc', sessionId: id, sourceId: id, cwd: s.cwd, pc: s.pc || null,
+      newSession: true, startedHere: true, fork: { from: s.id, at: last.uuid, user: null, restoreFiles: false }, created: now, updated: now, messages: [] };
     conversations.push(c); save();
     return json(res, 200, c);
   }
