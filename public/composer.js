@@ -146,6 +146,16 @@ function openModelMenu() {
   };
 }
 $('#modelBtn').addEventListener('click', openModelMenu);
+// The effort selector on its own (Ctrl+Shift+E), as in the desktop app.
+function openEffortMenu() {
+  if (!composerShown()) return;
+  if (cmenu?.anchor === $('#modelBtn')) return closeChinMenu(true);
+  const eff = $('#replyEffort').value;
+  openChinMenu($('#modelBtn'), `<div class="menuHead">Effort</div><div class="menuDesc">Higher effort means more thorough responses, but takes longer and uses your limits faster.</div>`
+    + EFFORT_LEVELS.map((x, k) => `<button type="button" role="menuitemradio" aria-checked="${x.v === eff}" data-v="${x.v}" data-key="${k + 1}" ${x.tip ? `title="${esc(x.tip)}"` : ''}>
+      <span class="mText"><b>${esc(x.label)}</b></span>${x.badge ? `<span class="mBadge">${esc(x.badge)}</span>` : ''}<kbd>${k + 1}</kbd><svg class="mCheck"><use href="#i-cz-check"/></svg></button>`).join(''),
+  (v) => { setSel($('#replyEffort'), v, v); $('#replyEffort').dispatchEvent(new Event('change')); }, 'modelMenu effortMenu');
+}
 // Fast mode sits in the model menu, as in the desktop app; the Fast button (Ctrl+Alt+F) keeps the per-chat setting.
 const fastIsOn = () => typeof fastOn === 'function' && fastOn();
 function fastRowHTML() {
@@ -172,8 +182,8 @@ function syncComposerControls() {
 }
 
 // ---------------- the queue above the box ----------------
-// Messages sent while Claude works wait on the server and go in, in order, when the reply
-// ends. A -p turn can't take a message mid-reply, so "Send now" stops the reply first.
+// Messages queued while Claude works (Ctrl+Enter) wait on the server and go in, in order, when
+// the reply ends. "Send now" puts one into the running reply, which keeps going.
 state.queueOpen = true;
 const queuedHere = () => { const p = state.pending; return p && p.sessionId === state.chat?.session_id && !state.newChat ? p.queued || [] : []; };
 // Items already handed to the server as a new turn aren't in its queue.
@@ -181,7 +191,7 @@ const serverIndex = (i) => queuedHere().slice(0, i).filter((q) => !q.response).l
 function renderQueue() {
   const box = $('#queueList');
   const q = queuedHere().map((x, i) => [x, i]).filter(([x]) => !x.response);
-  if (!q.length) { if (cmenu && box.contains(cmenu.anchor)) closeChinMenu(); box.classList.add('hidden'); box.innerHTML = ''; renderQueue.last = ''; return; }
+  if (!q.length) { if (cmenu && box.contains(cmenu.anchor)) closeChinMenu(); box.classList.add('hidden'); box.innerHTML = ''; if (renderQueue.last) busyHint(); renderQueue.last = ''; return; }
   const n = q.length;
   box.classList.remove('hidden');
   const html = `<div class="qHead"><button type="button" class="qToggle" aria-expanded="${state.queueOpen}" aria-label="${state.queueOpen ? 'Collapse' : 'Expand'} queued messages"><svg><use href="#i-down"/></svg><span>${n} message${n === 1 ? '' : 's'} queued</span></button><span class="qNote">Will send after the current response.</span></div>`
@@ -191,7 +201,7 @@ function renderQueue() {
       <button type="button" class="qMore" aria-label="Queued message actions" aria-haspopup="menu"><svg><use href="#i-more"/></svg></button></div>`).join('') : '')
     + `<span class="srOnly" aria-live="polite">${n} message${n === 1 ? '' : 's'} queued. Will send after the current response.</span>`;
   // drawn again on every streamed word: only touch it when it changed, so focus, drags and menus survive
-  if (html !== renderQueue.last) { if (cmenu && box.contains(cmenu.anchor)) closeChinMenu(); box.innerHTML = html; renderQueue.last = html; }
+  if (html !== renderQueue.last) { if (cmenu && box.contains(cmenu.anchor)) closeChinMenu(); box.innerHTML = html; renderQueue.last = html; busyHint(); }
 }
 async function queueRemove(i) {
   const p = state.pending;
@@ -209,9 +219,12 @@ async function queueEdit(i) {
   autoGrow(ta); updateSendButton(); setReplyPlaceholder();
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
 }
+// Send now: into the running reply, which keeps going (the server stops it first only when it can't take it).
 async function queueSendNow(i) {
   const p = state.pending;
-  try { await api(`/api/conversations/${p.conv.id}/queue/${serverIndex(i)}/now`, { method: 'POST' }); } catch (err) { return replyNotice(`Could not send it: ${esc(err.message)}`, true); }
+  let j;
+  try { j = await api(`/api/conversations/${p.conv.id}/queue/${serverIndex(i)}/now`, { method: 'POST' }); } catch (err) { return replyNotice(`Could not send it: ${esc(err.message)}`, true); }
+  if (j.steered) { p.queued.splice(i, 1); renderQueue(); drawPending(); return; }
   const first = p.queued.findIndex((q) => !q.response);
   p.queued.splice(first < 0 ? 0 : first, 0, p.queued.splice(i, 1)[0]);
   p.status = 'Stopping, then sending your queued message…';
@@ -235,7 +248,7 @@ $('#queueList').addEventListener('click', (e) => {
   const more = e.target.closest('.qMore');
   if (!more) return;
   const i = Number(more.closest('.qItem').dataset.qi);
-  openChinMenu(more, `<button type="button" role="menuitem" data-v="now" title="Stops the current reply and sends this message">Send now</button>
+  openChinMenu(more, `<button type="button" role="menuitem" data-v="now" title="Claude reads it at its next step, without stopping">Send now</button>
     <button type="button" role="menuitem" data-v="edit">Edit in composer</button>
     <button type="button" role="menuitem" data-v="remove" class="danger">Remove from queue</button>`, (v) => {
     if (v === 'now') queueSendNow(i); else if (v === 'edit') queueEdit(i); else queueRemove(i);
@@ -259,7 +272,7 @@ function setComposerHint(text) { const h = $('#histHint'); h.textContent = text 
 function busyHint() {
   if (promptHist) return;
   const has = !!$('#reply').value.trim();
-  setComposerHint(!replyBusy() ? '' : has ? 'Enter or Ctrl+Enter to queue for later' : queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop');
+  setComposerHint(!replyBusy() ? '' : has ? 'Enter to send, Ctrl+Enter to queue for later' : queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop');
 }
 $('#reply').addEventListener('input', () => { promptHist = null; busyHint(); });
 
@@ -376,6 +389,32 @@ function toggleSidebarShortcut() {
   if (mqPhone.matches) return setView(document.body.dataset.view === 'list' ? (state.chat ? 'chat' : 'list') : 'list');
   document.body.classList.toggle('sidebar-hidden');
 }
+// Alt+Up / Alt+Down: your previous / next message in the transcript, as in the desktop app.
+function jumpPrompt(dir, again = true) {
+  const t = $('#transcript');
+  if (!t || !state.chat) return;
+  const els = [...t.querySelectorAll('.entry.user:not(.meta):not(.hidden)')].filter((x) => x.offsetParent);
+  const top = t.getBoundingClientRect().top;
+  const pos = (x) => x.getBoundingClientRect().top - top;
+  // From the message the last jump landed on while it's still in view (at the bottom it can't reach the top),
+  // otherwise from what's on screen (a jump puts the message 12px from the top).
+  const at = els.indexOf(jumpPrompt.at);
+  const target = at >= 0 && pos(els[at]) >= 0 && pos(els[at]) < t.clientHeight ? els[at + dir]
+    : dir < 0 ? [...els].reverse().find((x) => pos(x) < 0) : els.find((x) => pos(x) > 16);
+  if (!target) {
+    // the earlier part of a long chat isn't drawn yet: draw it, then look again
+    const more = dir < 0 && again && t.querySelector('.loadEarlier');
+    if (more) { more.click(); setTimeout(() => jumpPrompt(dir, false), 300); }
+    else if (dir > 0) t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' });
+    return;
+  }
+  jumpPrompt.at = target;
+  t.scrollTo({ top: t.scrollTop + pos(target) - 12, behavior: 'smooth' });
+  t.querySelectorAll('.jumpFlash').forEach((x) => x.classList.remove('jumpFlash'));
+  void target.offsetWidth; target.classList.add('jumpFlash');
+}
+function scrollTranscript(toEnd) { const t = $('#transcript'); if (t) t.scrollTo({ top: toEnd ? t.scrollHeight : 0, behavior: 'smooth' }); }
+function focusReply() { if (!composerShown()) return; const ta = $('#reply'); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
 const otherOverlay = () => !$('#settings')?.classList.contains('hidden') || ($('#lightbox') && !$('#lightbox').classList.contains('hidden'));
 document.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.isComposing) return;
@@ -405,8 +444,13 @@ document.addEventListener('keydown', (e) => {
   if (ctrl && !e.altKey && !e.shiftKey && k === 'k') return go(shortcutSearch);
   if (ctrl && !e.altKey && !e.shiftKey && (e.code === 'Slash' || k === '/')) return go(toggleSheet);
   if (ctrl && e.shiftKey && !e.altKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) return go(() => stepChat(e.code === 'BracketRight' ? 1 : -1));
-  if (e.altKey && !ctrl && !e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown')) return go(() => stepChat(k === 'ArrowDown' ? 1 : -1));
-  if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyM') return go(openPermMenu);
+  if (e.altKey && !ctrl && !e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown')) return go(() => jumpPrompt(k === 'ArrowDown' ? 1 : -1));
+  if (ctrl && !e.altKey && !e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown') && !inText) return go(() => scrollTranscript(k === 'ArrowDown'));
+  if (ctrl && ((e.shiftKey && !e.altKey) || (e.altKey && !e.shiftKey)) && e.code === 'KeyM') return go(openPermMenu);
+  if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyI') return go(openModelMenu); // where the browser lets it through
+  if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyE') return go(openEffortMenu);
+  if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyH') return go(focusReply);
+  if (ctrl && !e.shiftKey && !e.altKey && e.code === 'Backslash' && changesOpen()) return go(() => closeChanges());
   if (ctrl && !e.altKey && !e.shiftKey && k === 'b' && !inText) return go(toggleSidebarShortcut);
   // Ctrl+Alt+letter; a letter AltGr turns into another character is left alone
   if (ctrl && e.altKey && !e.shiftKey && CHAT_ACTIONS[k]) return go(() => runChatAction(k));
@@ -416,12 +460,15 @@ document.addEventListener('keydown', (e) => {
 // The desktop app's section names and labels, for the keys that work in ChatLens.
 const SHORTCUTS = [
   ['General', [['Search or start a session', 'Ctrl+K'], ['Toggle sidebar', 'Ctrl+B'], ['Keyboard shortcuts', 'Ctrl+/']]],
-  ['Sessions', [['Next session', 'Ctrl+Shift+]', 'Alt+↓'], ['Previous session', 'Ctrl+Shift+[', 'Alt+↑'],
+  ['Sessions', [['Next session', 'Ctrl+Shift+]'], ['Previous session', 'Ctrl+Shift+['],
     ...Object.entries(CHAT_ACTIONS).map(([l, a]) => [a.label, `Ctrl+Alt+${l.toUpperCase()}`]),
+    ['Jump to previous prompt', 'Alt+↑'], ['Jump to next prompt', 'Alt+↓'], ['Scroll to top', 'Ctrl+↑'], ['Scroll to bottom', 'Ctrl+↓'],
     ['Transcript view', 'Ctrl+O'], ['Stop Claude\'s response', 'Esc'], ['Deny permission request', 'Esc'], ['Rewind the session to an earlier message', 'Esc Esc']]],
   ['Changes and files', [['Toggle changes', 'Ctrl+Shift+D']]],
-  ['Composer', [['Send message', 'Enter'], ['New line in message', 'Shift+Enter'], ['Open mode menu', 'Ctrl+Shift+M'], ['Toggle fast mode', 'Ctrl+Alt+F'], ['Select menu item', '1…9'],
-    ['Reuse an earlier prompt', '↑ / ↓'], ['Accept prompt suggestion', 'Tab'], ['Queue for later (while Claude is working)', 'Ctrl+Enter'], ['Send now', 'Ctrl+Enter']]],
+  ['Panes', [['Close pane', 'Ctrl+\\']]],
+  ['Composer', [['Send message', 'Enter'], ['New line in message', 'Shift+Enter'], ['Focus message box', 'Ctrl+Shift+H'], ['Open mode menu', 'Ctrl+Shift+M', 'Ctrl+Alt+M'], ['Open model menu', 'Ctrl+Shift+I'], ['Open effort selector', 'Ctrl+Shift+E'],
+    ['Toggle fast mode', 'Ctrl+Alt+F'], ['Select menu item', '1…9'], ['Reuse an earlier prompt', '↑ / ↓'], ['Accept prompt suggestion', 'Tab'],
+    ['Send now (into Claude\'s running reply)', 'Enter'], ['Queue for later (while Claude is working)', 'Ctrl+Enter'], ['Send now (with the box empty)', 'Ctrl+Enter']]],
 ];
 let kbSheet = null;
 function toggleSheet() { if (kbSheet) closeSheet(); else openSheet(); }

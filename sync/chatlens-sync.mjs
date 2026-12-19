@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
 import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat } from '../lib/pcjobs.mjs';
-import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly, userLine } from '../lib/prompts.mjs';
+import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly } from '../lib/prompts.mjs';
+import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -214,7 +215,8 @@ async function liveSessions() {
       const j = JSON.parse(await fsp.readFile(path.join(CFG.sessions, n), 'utf8'));
       if (!j.sessionId || !pidAlive(j.pid)) continue;
       out.push({ sessionId: j.sessionId, name: j.name || null, status: j.status || null, updatedAt: j.updatedAt || null,
-        statusUpdatedAt: j.statusUpdatedAt || null, waitingFor: j.waitingFor || null, entrypoint: j.entrypoint || null, kind: j.kind || null });
+        statusUpdatedAt: j.statusUpdatedAt || null, waitingFor: j.waitingFor || null, entrypoint: j.entrypoint || null, kind: j.kind || null,
+        ...(backgroundOf(j.sessionId) ? { bg: backgroundOf(j.sessionId) } : {}) }); // background work running in ChatLens's process
     } catch { /* mid-write */ }
   }
   out.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
@@ -223,33 +225,8 @@ async function liveSessions() {
 
 // ---- jobs: continue a chat in its own session, on this PC ----
 const jobsRunning = new Map(); // job id -> child process
-// After Claude finishes a reply (its "result"), Claude Code can stay running for
-// background commands it started. ChatLens counts the reply as done; this leftover
-// work is stopped when the next message for that chat arrives, when the desktop app
-// opens the chat (two writers on one transcript), or after 30 minutes.
-const leftovers = new Map(); // session id -> { proc, pid, jobId, resultAt }
-const LEFTOVER_MAX_MS = 30 * 60e3;
-function killTree(pid) {
-  try {
-    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    else process.kill(pid);
-  } catch { /* already gone */ }
-}
-async function stopLeftover(sessionId, why) {
-  const left = leftovers.get(sessionId);
-  if (!left) return;
-  leftovers.delete(sessionId);
-  if (left.proc.exitCode !== null || left.proc.signalCode) return;
-  log('stopping background work left by job', left.jobId, 'in session', sessionId, `(${why})`);
-  killTree(left.pid);
-  for (let i = 0; i < 50 && left.proc.exitCode === null && !left.proc.signalCode; i++) await new Promise((r) => setTimeout(r, 100));
-}
-function sweepLeftovers(live) {
-  for (const [sid, left] of leftovers) {
-    if (Date.now() - left.resultAt > LEFTOVER_MAX_MS) stopLeftover(sid, 'still running 30 minutes after the reply finished');
-    else if (live.some((s) => s.sessionId === sid && s.entrypoint === 'claude-desktop')) stopLeftover(sid, 'the desktop app opened the chat');
-  }
-}
+// Each chat's Claude process can outlive a reply while background work it started runs
+// (up to 2 hours); the next message goes into it when it can (see lib/livecli.mjs).
 
 // Files attached in ChatLens: the note that tells Claude where they are.
 const kb = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -262,12 +239,6 @@ function attachmentNote(files) {
 const IMG_TYPES = /^image\/(png|jpeg|gif|webp)$/;
 const IMG_MAX = 3.75 * 1024 * 1024; // the API's 5 MB limit, after base64
 const isImage = (f) => IMG_TYPES.test(f.type || '') && f.size <= IMG_MAX;
-function stdinFor(prompt, images) {
-  if (!images.length) return prompt;
-  const content = images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } }));
-  content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
-  return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
-}
 function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode, fast, allowRules }, extraDirs = [], streamIn = false) {
   // fork: an edited message. Continue the original chat from just before it, as this new session.
   const start = newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
@@ -435,74 +406,63 @@ async function runJob(ch, job) {
     return send({ type: 'chatlens_exit', code: 0, relayed: true });
   }
   if (!job.cwd || !fs.existsSync(job.cwd)) return fail(job.newSession ? `That folder doesn't exist on this PC: ${job.cwd}` : `The chat's folder no longer exists on this PC: ${job.cwd}`);
-  // Background work a previous ChatLens reply left running in this chat goes first.
-  await stopLeftover(job.sessionId, 'a new message for the chat arrived');
-  // One writer per transcript: take the chat over from the desktop app if it's idle there, never if busy.
-  if (!job.newSession) {
-    const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
-    if (blocked) return fail(blocked);
+  // The process of the last reply may still be up (background work): it takes this message when it can.
+  const key = JSON.stringify([...cliArgs({ ...job, newSession: false, fork: undefined, resumeAt: undefined, model: undefined }, [], true), ...promptArgs(job)]);
+  let cli = !job.newSession && !job.resumeAt && !job.restoreAt ? reusable(job.sessionId, key, extraDirs) : null;
+  const old = !cli && liveCli(job.sessionId);
+  if (old) {
+    // An edit, a rewind or other settings need a fresh process; its background work stops with it.
+    const n = old.running().length;
+    await old.retire(n ? 'a new message needs a fresh process' : 'replaced');
+    if (n) await send({ type: 'chatlens_bg_stopped', count: n, why: job.resumeAt || job.restoreAt ? 'rewind' : 'settings' });
   }
-  if (!job.newSession && job.restoreAt) {
-    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.restoreAt, job.cwd);
-    log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.restoreAt, r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
+  const reused = !!cli;
+  if (!cli) {
+    // One writer per transcript: take the chat over from the desktop app if it's idle there, never if busy.
+    if (!job.newSession) {
+      const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
+      if (blocked) return fail(blocked);
+    }
+    if (!job.newSession && job.restoreAt) {
+      const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.restoreAt, job.cwd);
+      log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.restoreAt, r.ok ? '' : r.detail);
+      await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
+    }
+    if (job.newSession && job.fork?.restoreFiles) {
+      const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
+      log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
+      await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
+    }
+    // Your message and your answers to cards go in on stdin, which stays open after the reply while background work runs.
+    const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', [...cliArgs(job, extraDirs, true), '--replay-user-messages', ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
+    cli = new LiveCli({ sessionId: job.sessionId, proc, key, model: job.model, dirs: extraDirs, log: (t) => log(t) });
   }
-  if (job.newSession && job.fork?.restoreFiles) {
-    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
-    log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
-  }
-  log('job', job.id, job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
+  log('job', job.id, reused ? 'continuing in the running process of session' : job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
   // Anything that needs your OK (a tool, a question, a plan) goes to ChatLens as a card; the answer
-  // comes back with the jobs poll and is written to Claude Code's stdin, which stays open until the reply ends.
-  const asking = askingAllowed(job);
-  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', [...cliArgs(job, extraDirs, asking || images.length > 0), ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
-  jobsRunning.set(job.id, proc);
-  proc.stdin.on('error', () => {}); // it exited
-  const asks = asking ? promptSession(job, { emit: send, write: (t) => { if (proc.stdin.writable) proc.stdin.write(t); } }) : null;
-  if (asking) proc.stdin.write(userLine(job.prompt, images)); else proc.stdin.end(stdinFor(job.prompt, images));
-  // Forward stdout in small batches of whole lines.
-  let pending = '', stderr = '', timer = null;
+  // comes back with the jobs poll and is written to Claude Code's stdin.
+  const asks = askingAllowed(job) ? promptSession(job, { emit: send, write: (t) => cli.write(t) }) : null;
+  // Forward output in small batches of whole lines.
+  let pending = '', timer = null;
   const flush = () => {
     timer = null;
-    const cut = pending.lastIndexOf('\n');
-    if (cut < 0) return;
-    const chunk = pending.slice(0, cut + 1); pending = pending.slice(cut + 1);
+    if (!pending) return;
+    const chunk = pending; pending = '';
     ch.request({ op: 'event', job: job.id }, Buffer.from(chunk)).catch(() => {});
   };
-  proc.stdout.setEncoding('utf8');
-  let resultSeen = false, lines = '';
-  proc.stdout.on('data', (d) => {
-    pending += d; if (!timer) timer = setTimeout(flush, 120);
-    // The reply is finished once Claude Code prints its result; anything after is background work.
-    if (resultSeen) return;
-    lines += d;
-    let i;
-    while ((i = lines.indexOf('\n')) >= 0) {
-      const l = lines.slice(0, i); lines = lines.slice(i + 1);
-      if (!l.includes('"result"') && !(asks && l.includes('"control_'))) continue;
-      let o; try { o = JSON.parse(l); } catch { continue; }
-      if (asks?.handle(o)) continue; // a request for you (sent to ChatLens as its own line)
-      if (o.type !== 'result' || (o.num_turns === 0 && !o.duration_api_ms)) continue; // not the reply's own result
-      resultSeen = true; lines = '';
-      proc.stdin.end();
-      leftovers.set(job.sessionId, { proc, pid: proc.pid, jobId: job.id, resultAt: Date.now() });
-      break;
-    }
-  });
-  proc.stderr.setEncoding('utf8');
-  proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-  proc.on('error', (e) => { stderr += `\nspawn failed: ${e.message}`; });
-  proc.on('close', (code) => {
-    clearTimeout(timer); pending += '\n'; flush();
+  jobsRunning.set(job.id, { kill: () => cli.interrupt() });
+  const finish = (code, stderr) => {
+    clearTimeout(timer); flush();
     jobsRunning.delete(job.id);
-    asks?.end();
-    if (leftovers.get(job.sessionId)?.proc === proc) leftovers.delete(job.sessionId);
     log('job', job.id, 'finished, code', code);
     // A chat started from ChatLens: add it to the desktop app's sidebar too.
     const add = job.newSession && job.addToDesktop && code === 0 ? addToDesktopApp(job.sessionId).then((r) => log('job', job.id, r.ok ? 'added the new chat to the desktop app' : 'could not add it to the desktop app: ' + r.detail)) : Promise.resolve();
     add.finally(() => send({ type: 'chatlens_exit', code, stderr }));
-  });
+  };
+  cli.attach({ jobId: job.id, asks,
+    onLine: (o) => { pending += JSON.stringify(o) + '\n'; if (!timer) timer = setTimeout(flush, 120); },
+    onReplyDone: () => finish(0, ''), onExit: (code, stderr) => finish(code, stderr) });
+  if (reused) cli.setModel(job.model);
+  cli.send(job.prompt, images);
 }
 
 // ---- HTTPS channel: the same requests, as calls to ChatLens's /agent API ----
@@ -612,7 +572,7 @@ async function runSession() {
 
     // Live sessions: resend when they change, and every 20 s so the server can tell the PC is up.
     const live = await liveSessions();
-    sweepLeftovers(live);
+    sweepForDesktop(live);
     const liveKey = JSON.stringify(live);
     if (liveKey !== lastLive || Date.now() - lastLiveAt > 20000) {
       const r = await ch.request({ op: 'put', path: 'live.json' }, Buffer.from(JSON.stringify({ at: new Date().toISOString(), from: os.hostname(), sessions: live })));
@@ -623,7 +583,17 @@ async function runSession() {
     if (!ONCE) {
       const jr = await ch.request({ op: 'jobs' });
       for (const id of jr.stops || []) { const p = jobsRunning.get(id); if (p) { log('job', id, 'stop requested'); p.kill(); } }
-      for (const a of jr.answers || []) if (!answerPrompt(a.job, a.id, a.decision)) log('job', a.job, 'answer for a request that is no longer open:', a.id);
+      for (const a of jr.answers || []) {
+        // a message sent into a running reply comes the same way as your answers to cards
+        if (a.decision?.steer) {
+          if (!steerJob(a.job, String(a.decision.steer.prompt || ''))) {
+            log('job', a.job, 'reply already over; the message goes back to the queue');
+            ch.request({ op: 'event', job: a.job }, Buffer.from(JSON.stringify({ type: 'chatlens_steer_failed' }) + '\n')).catch(() => {});
+          }
+          continue;
+        }
+        if (!answerPrompt(a.job, a.id, a.decision)) log('job', a.job, 'answer for a request that is no longer open:', a.id);
+      }
       for (const job of jr.jobs || []) runJob(ch, job).catch((e) => log('job', job.id, 'crashed:', e.message));
     }
 
