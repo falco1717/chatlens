@@ -906,8 +906,11 @@ function adoptNewChat(chat, r) {
 
 $('#subagent').addEventListener('change', (e) => { location.hash = `#/chat/${state.chat.session_id}${e.target.value ? '/sub/' + e.target.value : ''}`; });
 
+// Never shown, as in the desktop app: the note Claude Code adds before a command you ran yourself,
+// and /compact with its output (the "Compacted session" row stands for them).
+const HIDDEN_META = /^\s*(<local-command-caveat>|<command-name>\/compact<\/command-name>|<local-command-stdout>Compacted\b)/;
 function visible(e) {
-  if (e.role === 'user' && e.meta && viewMode() !== 'verbose') return false;
+  if (e.role === 'user' && e.meta && (viewMode() !== 'verbose' || HIDDEN_META.test(e.text || ''))) return false;
   return true;
 }
 
