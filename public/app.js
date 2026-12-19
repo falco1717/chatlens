@@ -60,27 +60,20 @@ async function loadChats() {
   state.chats = r.items;
   state.chatsLoaded = true;
   state.byId = new Map(r.items.map((c) => [c.session_id, c]));
+  state.sections = r.sections || [];
   noticeLive(new Map(r.items.filter((c) => c.live).map((c) => [c.session_id, c.live])));
   // Keep the list scroll position across refreshes.
   const list = $('#chatList'), top = list.scrollTop;
   renderList();
   list.scrollTop = top;
-  if (state.chat) { updateLivePill(); scheduleTail(); }
+  if (state.chat) { updateLivePill(); scheduleTail(); sbNoteViewed(); renderHeaderExtras(); }
 }
 
 const liveDot = (l) => `<i class="ldot ${l.status === 'busy' ? 'busy' : ''}" title="${l.status === 'busy' ? 'Working now' : 'Open, idle'}"></i>`;
 const liveLabel = (l) => (l.status === 'busy' ? 'Working now' : (l.desktop ? 'Open in desktop app' : 'Running')) ;
 
-function groupLabel(iso) {
-  if (!iso) return 'Unknown';
-  const d = new Date(iso), now = new Date();
-  const days = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return 'This week';
-  if (days < 31) return 'This month';
-  return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-}
+// Like the desktop app: Today, Yesterday, weekdays, months, Older.
+function groupLabel(iso) { return sbDateBucket(iso).label; }
 
 const lastAt = (c) => c.last_user_at || c.updated || '';
 function folderLabel(c) {
@@ -88,7 +81,7 @@ function folderLabel(c) {
   if (!f || /scratch-workspaces/i.test(f)) return 'No folder';
   return baseName(f.replace(/[\\/]+$/, ''));
 }
-function desktopListHTML(items, activeId) {
+function desktopListHTML(items, activeId, searching = false) {
   const byDesk = new Map(items.filter((c) => c.desktop_id).map((c) => [c.desktop_id, c]));
   const kids = new Map();
   const tops = [];
@@ -97,35 +90,46 @@ function desktopListHTML(items, activeId) {
     if (parent && parent !== c) { if (!kids.has(parent.session_id)) kids.set(parent.session_id, []); kids.get(parent.session_id).push(c); }
     else tops.push(c);
   }
-  // Like the app: starred chats, then the folders you made in its sidebar (e.g. "Work")
-  // in the app's order, then everything else by working folder.
+  // Like the app: pinned chats, then the sections (the app's own, e.g. "Work", in its
+  // order, then ones made here), then everything else by working folder (or by date,
+  // or in one run, as picked under Group and sort).
+  const v = sbView();
   const groups = new Map(), rank = new Map();
   const sessOrder = items.find((c) => c.sessions_order != null)?.sessions_order ?? 1e6;
-  for (const c of tops.sort((a, b) => lastAt(b).localeCompare(lastAt(a)))) {
+  const mine = (state.sections || []).map((s) => s.name);
+  const secRank = (g, c) => (c.group_order != null && c.section === undefined ? c.group_order : sessOrder - 1 + (mine.indexOf(g) + 1) / (mine.length + 2));
+  for (const c of tops.sort(sbCompare(v))) {
     const multi = state.pcs?.length > 1 && c.pc_name;
-    const g = c.pinned ? 'Pinned' : c.group ? c.group : (multi ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c));
-    if (!groups.has(g)) { groups.set(g, []); rank.set(g, c.pinned ? -1e9 : c.group ? (c.group_order ?? 0) : sessOrder); }
+    let g, r;
+    if (c.pinned) { g = 'Pinned'; r = -1e9; }
+    else if (c.group) { g = c.group; r = secRank(g, c); }
+    else if (v.group === 'date') { const b = sbDateBucket(lastAt(c)); g = b.label; r = sessOrder + b.ord / 1e7; }
+    else if (v.group === 'none') { g = ''; r = sessOrder; }
+    else { g = multi ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c); r = sessOrder; }
+    if (!groups.has(g)) { groups.set(g, []); rank.set(g, r); }
     groups.get(g).push(c);
   }
+  // A section made here with nothing in it yet still shows.
+  for (const name of mine) if (!groups.has(name) && !items.some((c) => c.group === name)) { groups.set(name, []); rank.set(name, secRank(name, {})); }
   const ordered = [...groups.keys()].map((g, i) => [g, i]).sort((x, y) => (rank.get(x[0]) - rank.get(y[0])) || (x[1] - y[1])).map(([g]) => g);
   state.openKids ||= new Set();
   let n = 0;
-  // Like the app's sidebar: title, a › to show forks, the pull-request count, and a spinner while it works.
+  // Like the app's sidebar: title, a › to show forks, then its status, pull request and … menu.
   const row = (c, child) => {
-    const ks = (kids.get(c.session_id) || []).sort((a, b) => lastAt(b).localeCompare(lastAt(a)));
+    const ks = (kids.get(c.session_id) || []).sort(sbCompare(v));
     const open = state.openKids.has(c.session_id) || ks.some((k) => k.session_id === activeId);
-    const prs = c.prs?.length ? `<span class="prs" title="${esc(c.prs.map((p) => `${p.repo}#${p.n} ${(p.state || '').toLowerCase()}`).join('\n'))}"><svg><use href="#i-pr"/></svg>${c.prs.length}</span>` : '';
-    const key = child ? '' : (++n <= 9 ? `<span class="key">${n}</span>` : '');
-    return `<div class="item drow ${child ? 'child' : ''} ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" ${key ? `data-key="${n}"` : ''} title="${esc(c.title)}\n${esc(fmtDate(lastAt(c)))}">
-        <span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show ${ks.length} fork${ks.length > 1 ? 's' : ''}"><svg><use href="#i-down"/></svg></button>` : ''}${prs}<span class="fill"></span>${udot(c.session_id)}${c.live?.status === 'busy' ? '<i class="spin" title="Working now"></i>' : ''}${key}
-      </div>` + (open ? ks.map((k) => row(k, true)).join('') : '');
+    const key = child ? '' : (++n <= 9 ? n : '');
+    const kidsBtn = ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show ${ks.length} fork${ks.length > 1 ? 's' : ''}"><svg><use href="#i-down"/></svg></button>` : '';
+    return sbRowHTML(c, { child, key, kidsBtn, activeId }) + (open ? ks.map((k) => row(k, true)).join('') : '');
   };
   state.closedFolders ||= new Set(JSON.parse(localStorage.getItem('closedFolders') || '[]'));
   let html = '';
   for (const g of ordered) {
     const cs = groups.get(g);
-    const closed = state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
-    html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}">${esc(g)}<svg><use href="#i-down"/></svg></button>` + (closed ? '' : cs.map((c) => row(c, false)).join(''));
+    const closed = !searching && state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
+    if (searching && !cs.length) continue;
+    if (g) html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}"><span class="gl">${esc(g)}</span><svg><use href="#i-down"/></svg>${closed ? sbBadgesHTML(cs) : ''}</button>`;
+    if (!closed || !g) html += cs.length ? cs.map((c) => row(c, false)).join('') : '<div class="sbNothing">Nothing here yet</div>';
   }
   return html;
 }
@@ -146,6 +150,7 @@ $('#chatList').addEventListener('click', (e) => {
 }, true);
 
 function renderList() {
+  if (state.sbRenaming) return; // a name is being typed into a row
   const list = $('#chatList');
   const q = $('#q').value.trim().toLowerCase();
   const project = $('#project').value;
@@ -168,19 +173,20 @@ function renderList() {
   $('#searchBanner').classList.add('hidden');
   // Copies (forks) of other chats are hidden unless "forks" is ticked.
   const pcF = $('#pcFilter').value;
-  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
+  // Chats deleted in ChatLens stay out unless every transcript is shown.
+  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !c.hidden) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
-      <div class="t">${udot(c.session_id)}${c.live ? liveDot(c.live) : ''}${esc(c.title)}</div>
-      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
+      <div class="t"><span class="tt">${c.live ? liveDot(c.live) : ''}${esc(c.title)}</span>${sbStatusHTML(c)}${sbTailHTML(c)}${sbMoreBtn(c)}</div>
+      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
   // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
-  if (!showForks && !q) {
+  if (!showForks) {
     const desk = items.filter((c) => c.desktop_id && !c.prior_of);
     // A PC without the desktop app still shows its chats.
     const deskPcs = new Set(desk.map((c) => c.pc));
-    const shown = desk.concat(items.filter((c) => !c.desktop_id && !c.prior_of && ((!(c.chatlens_fork || c.fork_of) && !deskPcs.has(c.pc)) || c.started_here)));
-    list.innerHTML = desktopListHTML(shown, activeId) || '<div class="group">No chats</div>';
+    const shown = desk.concat(items.filter((c) => !c.desktop_id && !c.prior_of && ((!(c.chatlens_fork || c.fork_of) && !deskPcs.has(c.pc)) || c.started_here || c.pinned || c.section)));
+    list.innerHTML = desktopListHTML(shown, activeId, !!q) || sbEmptyHTML(sbEmptyKind());
     return;
   }
   let html = '', last = '';
@@ -193,7 +199,7 @@ function renderList() {
     if (g !== last) { html += `<div class="group">${esc(g)}</div>`; last = g; }
     html += row(c);
   }
-  list.innerHTML = html || `<div class="group">${state.chatsLoaded ? 'No chats' : 'Loading chats…'}</div>`;
+  list.innerHTML = html || sbEmptyHTML(sbEmptyKind());
 }
 
 $('#chatList').addEventListener('click', (e) => {
@@ -241,6 +247,7 @@ async function openChat(id, sub, index) {
   const key = id + '|' + (sub || '');
   if (state.newChat) leaveNewChat();
   if (state.editing && state.editing.sid !== id) cancelEdit();
+  if (state.sbKeepUnread && state.sbKeepUnread !== id) state.sbKeepUnread = null;
   if (state.chat?._key !== key) {
     $('#transcript').innerHTML = '<div class="muted" style="text-align:center;padding:40px">Loading…</div>';
     try {
@@ -260,6 +267,7 @@ async function openChat(id, sub, index) {
   }
   if (index != null) jumpTo(index);
   else scrollToBottom();
+  sbNoteViewed();
 }
 
 function scrollToBottom() {
@@ -712,7 +720,8 @@ function renderHeader() {
   focusAssistantOnChat();
   markSeen(c.session_id);
   scheduleTail(true);
-  $('#chatHeader').classList.remove('tools-open'); $('#btnTools').setAttribute('aria-expanded', 'false');
+  $('#chatHeader').classList.remove('tools-open');
+  renderHeaderExtras();
 }
 // ---- following an open chat as it grows (live sessions on the PC) ----
 function updateLivePill() {
@@ -1203,12 +1212,10 @@ $('#btnFilters').onclick = () => {
   const open = $('#sidebar').classList.toggle('filters-open');
   $('#btnFilters').setAttribute('aria-expanded', open);
 };
-$('#btnTools').onclick = () => {
-  const open = $('#chatHeader').classList.toggle('tools-open');
-  $('#btnTools').setAttribute('aria-expanded', open);
-};
+// Phone: find, subagents and the transcript view sit behind the header's … menu.
+const toggleTools = () => $('#chatHeader').classList.toggle('tools-open');
 
-const fitPlaceholders = () => { $('#q').placeholder = mqPhone.matches ? 'Search chats' : 'Filter titles · Enter searches messages'; };
+const fitPlaceholders = () => { $('#q').placeholder = 'Search sessions'; }; // the desktop app's wording; Enter still searches inside messages
 mqPhone.addEventListener('change', fitPlaceholders); fitPlaceholders();
 
 // Phone keyboard: track the visible viewport so composers stay above the keyboard.
@@ -1389,6 +1396,7 @@ function setReplyBusy(busy) {
   $('#reply').disabled = false; // you can type (and queue) while Claude works
   updateSendButton();
   setReplyPlaceholder();
+  renderHeaderExtras(); // the header's working spinner
 }
 // While Claude works: an empty box makes the button Stop; with text it sends (queues) it.
 function updateSendButton() {
@@ -3098,6 +3106,7 @@ function cancelEdit() {
 }
 async function startEdit(text) {
   const ed = state.editing;
+  if (ed.whole) return startForkSession(text); // Fork from the sidebar menu: the whole chat
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
   if (!text && !readyFiles('reply').length) return;
   const restore = !!$('#editRestore')?.checked;
@@ -3391,7 +3400,6 @@ const endedOnQuestion = new Map(); // chat -> when a reply from here ended on a 
 // Like the app: nothing for the chat that's on screen with the window focused.
 const lookingAt = (sid) => document.visibilityState === 'visible' && document.hasFocus() && !state.newChat && state.chat?.session_id === sid;
 const openNotes = new Map(); // chat -> banners still showing (closed once you look at the chat)
-const udot = (sid) => (state.needsYou?.has(sid) ? '<i class="udot wait" title="Needs your input"></i>' : state.unseen?.has(sid) ? '<i class="udot" title="New reply"></i>' : '');
 function drawBadge() {
   const n = new Set([...state.unseen, ...state.needsYou.keys()]).size;
   document.title = n ? `(${n}) ChatLens` : 'ChatLens';
@@ -4055,3 +4063,672 @@ $('#setWidth').value = ls.get('transcriptWidth', 'medium');
 $('#setNextSteps').addEventListener('change', (e) => { ls.set('nextSteps', e.target.checked); rerenderTranscript(); renderTurnBox(); });
 $('#setView').addEventListener('change', (e) => { ls.set('transcriptView', e.target.value); syncViewUI(); rerenderTranscript(); });
 $('#setWidth').addEventListener('change', (e) => { ls.set('transcriptWidth', e.target.value); applyWidth(); });
+// ---------------- sidebar: row status, menus, sections, group and sort (like the desktop app) ----------------
+// Pins, archive, unread, "completed", hidden chats and sections are kept by the ChatLens
+// server, so they follow you between the PC and the phone. Rename also goes to the PC
+// (custom-title.json + the transcript), the way the desktop app picks up a new name.
+const SB_DEFAULT = { group: 'folder', sort: 'updated', dir: 'desc', meta: false };
+const sbView = () => ({ ...SB_DEFAULT, ...ls.get('sbView', {}) });
+function setSbView(patch) { ls.set('sbView', { ...sbView(), ...patch }); renderList(); }
+const sbTime = (c, v = sbView()) => (v.sort === 'created' ? c.created || '' : lastAt(c));
+function sbCompare(v = sbView()) {
+  const sign = v.dir === 'asc' ? 1 : -1;
+  if (v.sort === 'name') return (a, b) => sign * (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
+  return (a, b) => sign * sbTime(a, v).localeCompare(sbTime(b, v));
+}
+// Date headings: Today, Yesterday, the weekday for this past week, then months, then Older.
+function sbDateBucket(iso) {
+  if (!iso) return { label: 'Older', ord: 1e6 };
+  const d = new Date(iso), now = new Date();
+  const days = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (days <= 0) return { label: 'Today', ord: 0 };
+  if (days === 1) return { label: 'Yesterday', ord: 1 };
+  if (days < 7) return { label: d.toLocaleDateString(undefined, { weekday: 'long' }), ord: days };
+  const months = (now.getFullYear() - d.getFullYear()) * 12 + now.getMonth() - d.getMonth();
+  if (months >= 12) return { label: 'Older', ord: 1e6 };
+  return { label: d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' }), ord: 10 + months };
+}
+
+// The row's status from the server, plus what this page knows sooner: a question or
+// permission card it was told about (needsYou / live.asking), a reply it saw finish
+// (unseen, from the notifications code when present), a reply running from here.
+function sbRowOf(c) {
+  const r = { ...(c.row || {}) };
+  const id = c.session_id;
+  const need = state.needsYou?.get?.(id);
+  const own = state.pendings?.get(id);
+  if (r.state !== 'awaiting' && (need || c.live?.asking || c.live?.status === 'waiting')) {
+    const q = need === 'question' || (!need && c.live?.asking);
+    Object.assign(r, { state: 'awaiting', ask: q ? 'question' : 'permission', word: 'Waiting', text: q ? (c.live?.asking?.text || 'Waiting for your answer') : `Needs approval${c.live?.waiting_for ? ' · ' + c.live.waiting_for : ''}` });
+  } else if (r.state !== 'awaiting' && own && !own.done && own.reply?.prompts?.length) {
+    const k = own.reply.prompts[0].kind; // a permission / question / plan card open here
+    Object.assign(r, { state: 'awaiting', ask: k === 'question' ? 'question' : k === 'plan' ? 'plan' : 'permission', word: 'Waiting', text: k === 'question' ? 'Waiting for your answer' : k === 'plan' ? 'Plan ready for review' : `Needs approval · ${own.reply.prompts[0].tool || 'a tool'}` });
+  } else if (r.state !== 'awaiting' && own && !own.done) Object.assign(r, { state: 'running', word: 'Working', text: '' });
+  else if ((r.state === 'idle' || !r.state) && state.unseen?.has?.(id)) Object.assign(r, { state: 'unread', unread: true });
+  return r;
+}
+
+// ---- what a row shows: status at the end, then the pull request, then archived ----
+const PR_STATES = { OPEN: ['Open', 'pr', 'open'], DRAFT: ['Draft', 'pr-draft', 'draft'], MERGED: ['Merged', 'merged', 'merged'], CLOSED: ['Closed', 'pr-closed', 'closed'] };
+const prState = (p) => PR_STATES[String(p?.state || 'OPEN').toUpperCase()] || PR_STATES.OPEN;
+const mainPr = (c) => c.prs?.find((p) => /open|draft/i.test(p.state || 'open')) || c.prs?.at(-1) || null;
+function sbStatusHTML(c) {
+  const r = sbRowOf(c);
+  if (r.state === 'awaiting') {
+    const q = r.ask === 'question' || r.ask === 'standing';
+    const glyph = r.ask === 'plan' ? '<i class="sbDot hollow"></i>' : `<svg><use href="#i-${q ? 'help' : 'hand'}"/></svg>`;
+    return `<span class="sbStat warn" title="${q ? 'Awaiting answer' : 'Awaiting input'}">${glyph}</span>`;
+  }
+  if (r.state === 'running') return '<span class="sbStat" title="Running"><i class="sbDot run"></i></span>';
+  if (r.state === 'unread') return `<button type="button" class="sbStat" data-sb-read="${c.session_id}" title="Unread response · Click to mark as read" aria-label="Click to mark as read"><i class="sbDot unread"></i></button>`;
+  if (r.state === 'error') return `<span class="sbStat err" title="${esc(r.error || 'Something went wrong')}"><svg><use href="#i-warn"/></svg></span>`;
+  return '';
+}
+function sbTailHTML(c) {
+  let h = '';
+  const pr = mainPr(c);
+  if (pr) {
+    const st = prState(pr);
+    h += `<span class="sbPr ${st[2]}" title="${esc(c.prs.map((p) => `#${p.n} · ${prState(p)[0]}`).join('\n'))}"><svg><use href="#i-${st[1]}"/></svg>${c.prs.length > 1 ? `<span>${c.prs.length}</span>` : ''}</span>`;
+  }
+  if (c.archived) h += '<span class="sbArch" title="Archived"><svg><use href="#i-archive"/></svg></span>';
+  return h;
+}
+// The optional second line (Group and sort → Show → Metadata): status word, summary · folder.
+function sbDescHTML(c) {
+  const r = sbRowOf(c);
+  const place = folderLabel(c);
+  const word = r.word ? `<span class="w ${r.state === 'awaiting' ? 'warn' : r.state === 'error' ? 'err' : ''}">${esc(r.word)}</span>` : '';
+  const lead = [word, esc(r.text || '')].filter(Boolean).join(' ');
+  return `<div class="sbDesc">${[lead, place && `<span class="pl">${esc(place)}</span>`].filter(Boolean).join(' · ')}</div>`;
+}
+function sbMoreBtn(c) { return `<button type="button" class="sbMore" data-sb-more="${c.session_id}" aria-label="More options for ${esc(c.title)}" title="More options"><svg><use href="#i-more"/></svg></button>`; }
+function sbRowHTML(c, { child, key, kidsBtn, activeId }) {
+  const meta = sbView().meta;
+  return `<div class="item drow sbRow ${child ? 'child' : ''} ${meta ? 'withMeta' : ''} ${c.session_id === activeId ? 'active' : ''} st-${sbRowOf(c).state || 'idle'}" data-id="${c.session_id}" ${key ? `data-key="${key}"` : ''} title="${esc(c.title)}\n${esc(fmtDate(lastAt(c)))}">
+      <div class="sbText"><span class="t">${esc(c.title)}</span>${meta ? sbDescHTML(c) : ''}</div>${kidsBtn || ''}<span class="sbTail">${sbStatusHTML(c)}${sbTailHTML(c)}${key ? `<span class="key">${key}</span>` : ''}</span>${sbMoreBtn(c)}
+    </div>`;
+}
+// A closed section still says what needs you: Needs input, Unread, +N more.
+function sbBadgesHTML(cs) {
+  const need = cs.filter((c) => sbRowOf(c).state === 'awaiting').length, unread = cs.filter((c) => sbRowOf(c).state === 'unread').length;
+  const chips = [need && '<span class="sbBadge warn">Needs input</span>', unread && '<span class="sbBadge">Unread</span>'].filter(Boolean);
+  const more = need + unread - chips.length;
+  return chips.length ? `<span class="sbBadges">${chips.join('')}${more > 0 ? `<span class="sbBadge plain">+${more} more</span>` : ''}</span>` : '';
+}
+// Section names: the desktop app's (in its order), then ones made here.
+function sbSections() {
+  const names = [];
+  const desk = state.chats.filter((c) => c.group && c.group_order != null).sort((a, b) => a.group_order - b.group_order);
+  for (const c of desk) if (!names.includes(c.group)) names.push(c.group);
+  for (const s of state.sections || []) if (!names.includes(s.name)) names.push(s.name);
+  return names;
+}
+function sbEmptyHTML(kind) {
+  if (kind === 'loading') return '<div class="sbEmpty">Still loading your sessions…</div>';
+  if (kind === 'filtered') return `<div class="sbEmpty"><p>${$('#q').value.trim() ? `Nothing matches “${esc($('#q').value.trim())}”` : 'No sessions match the current filters'}</p>${$('#q').value.trim() ? '<p class="muted small">Press Enter to search inside messages.</p>' : ''}<button type="button" data-sb-showall>Show all sessions</button></div>`;
+  if (kind === 'archived') return '<div class="sbEmpty"><p>No active sessions</p><button type="button" data-sb-viewarchived>View archived</button></div>';
+  return '<div class="sbEmpty">Sessions you start will show up here</div>';
+}
+// Which empty text fits when the list has nothing to show.
+function sbEmptyKind() {
+  if (!state.chatsLoaded) return 'loading';
+  if ($('#q').value.trim() || $('#project').value || $('#pcFilter').value) return 'filtered';
+  if (!$('#showArchived').checked && state.chats.some((c) => c.archived && !c.hidden)) return 'archived';
+  return 'none';
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-sb-showall]')) { $('#q').value = ''; $('#project').value = ''; $('#pcFilter').value = ''; state.searchResults = null; renderList(); }
+  if (e.target.closest('[data-sb-viewarchived]')) { $('#showArchived').checked = true; renderList(); }
+});
+
+// ---- changing ChatLens's sidebar state ----
+function sbPatch(ids, patch) {
+  for (const id of ids) { const c = state.byId.get(id); if (c) Object.assign(c, typeof patch === 'function' ? patch(c) : patch); }
+  renderList();
+  if (state.chat && ids.includes(state.chat.session_id)) renderHeaderExtras();
+}
+async function sbSet(action, ids, body = {}) {
+  ids = [].concat(ids);
+  try { await api('/api/sidebar/' + action, { method: 'POST', body: JSON.stringify({ ids, ...body }) }); }
+  catch (e) { sbToast(`Couldn’t save that: ${e.message}`); return false; }
+  loadChats().catch(() => {});
+  return true;
+}
+const sbRow = (c, patch) => ({ ...(c.row || {}), ...patch });
+async function sbPin(c) {
+  const on = !c.pinned;
+  sbPatch([c.session_id], { pinned: on || undefined });
+  await sbSet('pin', c.session_id, { on });
+}
+async function sbArchive(c, on = !c.archived) {
+  sbPatch([c.session_id], { archived: on });
+  if (!await sbSet('archive', c.session_id, { on })) return;
+  if (on) sbToast('Archived 1 session', () => { sbPatch([c.session_id], { archived: false }); sbSet('archive', c.session_id, { on: null }); });
+}
+async function sbMarkUnread(c, on) {
+  if (on && state.chat?.session_id === c.session_id) state.sbKeepUnread = c.session_id; // stays unread until you come back to it
+  if (!on && state.sbKeepUnread === c.session_id) state.sbKeepUnread = null;
+  if (!on) { state.unseen.delete(c.session_id); closeNotes(c.session_id); drawBadge(); } // read here clears the tab badge and its banners too
+  sbPatch([c.session_id], (x) => ({ row: sbRow(x, on ? { state: x.row?.state === 'idle' || !x.row?.state ? 'unread' : x.row.state, unread: true, explicitUnread: true } : { state: x.row?.state === 'unread' ? 'idle' : x.row?.state, unread: undefined, explicitUnread: undefined }) }));
+  await sbSet('unread', c.session_id, { on, updated: c.updated });
+}
+async function sbComplete(c) {
+  const prev = c.row;
+  sbPatch([c.session_id], (x) => ({ row: sbRow(x, { state: 'idle', ask: null, word: null, completable: undefined }) }));
+  if (await sbSet('completed', c.session_id, { on: true })) sbToast('Marked 1 session as completed', () => { sbPatch([c.session_id], { row: prev }); sbSet('completed', c.session_id, { on: false }); });
+}
+async function sbDelete(c, skipConfirm) {
+  if (!skipConfirm && !await sbDialog({ title: 'Delete session?', body: 'ChatLens stops listing it. Its transcript stays on the PC and the desktop app keeps it; tick “all transcripts” to find it again.', ok: 'Delete', danger: true })) return;
+  sbPatch([c.session_id], { hidden: true });
+  if (await sbSet('hide', c.session_id, { on: true })) sbToast('Deleted session');
+}
+async function sbMove(c, name) {
+  const from = c.group;
+  sbPatch([c.session_id], name ? { group: name, section: name } : { group: undefined, section: null });
+  if (!await sbSet('section', c.session_id, { name })) return;
+  if (name && !(state.sections || []).some((s) => s.name === name)) state.sections = [...(state.sections || []), { name }];
+  sbToast(name ? `Moved to ${name}` : `Removed from ${from}`);
+}
+async function sbNewSection(c) {
+  const name = await sbDialog({ title: 'New section', input: 'Section name', ok: 'Create' });
+  if (!name?.trim()) return;
+  if (c) return sbMove(c, name.trim());
+  if (!await sbSet('new-section', [], { name: name.trim() })) return;
+  state.sections = [...(state.sections || []), { name: name.trim() }];
+  renderList();
+}
+async function sbCopyId(c) {
+  const id = c.session_id;
+  try { await navigator.clipboard.writeText(id); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = id; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  sbToast('Session ID copied to clipboard.');
+}
+async function sbExport(c) {
+  try {
+    const r = await fetch(`/api/sidebar/export/${c.session_id}`, { headers: { 'X-ChatLens': '1' } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || `${c.session_id}.md`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob()); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { sbToast(`Couldn’t export: ${e.message}`); }
+}
+// Fork: a new chat carrying the whole conversation, made when you send its first message.
+async function sbFork(c) {
+  const id = c.session_id;
+  if (state.chat?.session_id !== id) {
+    if (mqPhone.matches) document.body.dataset.view = 'chat';
+    location.hash = `#/chat/${id}`;
+    for (let k = 0; k < 100 && state.chat?.session_id !== id; k++) await new Promise((r) => setTimeout(r, 50));
+    if (state.chat?.session_id !== id) return;
+  }
+  if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) before forking.');
+  if (state.rewind) endRewind();
+  state.editing = { sid: id, whole: true, i: state.chat.entries.length };
+  const bar = $('#editBar');
+  bar.innerHTML = '<b>Forking this session.</b> Sending starts a new chat with the whole conversation so far (the desktop app gets it too); this one stays as it was. <button type="button" class="linkish" id="editCancel">Cancel</button>';
+  bar.classList.remove('hidden');
+  $('#editCancel').onclick = cancelEdit;
+  setReplyPlaceholder();
+  $('#reply').focus();
+}
+async function startForkSession(text) {
+  const ed = state.editing;
+  if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
+  if (!text && !readyFiles('reply').length) return;
+  let conv;
+  try { conv = await api('/api/fork-session', { method: 'POST', body: JSON.stringify({ session_id: ed.sid }) }); }
+  catch (err) { return replyNotice(`Could not fork: ${esc(err.message)}`); }
+  const from = state.chat, sid = conv.sessionId;
+  const opts = state.chatOpts.get(from.session_id);
+  if (opts) state.chatOpts.set(sid, opts);
+  saveChatSettings(sid);
+  cancelEdit();
+  const now = new Date().toISOString();
+  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: (from.title || 'Chat') + ' (fork)', cwd: from.cwd, project: from.project, created: now, updated: now, entries: from.entries.slice(), subagents: [], earlier: [], settings: from.settings || {} };
+  location.hash = `#/chat/${sid}`;
+  renderHeader();
+  $('#transcript').innerHTML = '';
+  state.first = state.rendered = Math.max(0, state.chat.entries.length - CHUNK);
+  renderMore(state.chat.entries.length);
+  return sendInline(conv, sid, text, {});
+}
+
+// ---- rename: inline in the row or the header ----
+async function sbRename(id, title) {
+  title = String(title || '').replace(/\s+/g, ' ').trim();
+  const c = state.byId.get(id);
+  const old = c?.title ?? state.chat?.title;
+  if (!title || title === old) return;
+  if (c) c.title = title;
+  if (state.chat?.session_id === id) { state.chat.title = title; sbSetHeaderTitle(); }
+  renderList();
+  try {
+    const r = await api('/api/sidebar/rename', { method: 'POST', body: JSON.stringify({ session_id: id, title }) });
+    if (!r.pc) sbToast(`Renamed in ChatLens only: ${r.detail || 'the PC did not answer.'}`);
+  } catch (e) {
+    if (c) c.title = old;
+    if (state.chat?.session_id === id) { state.chat.title = old; sbSetHeaderTitle(); }
+    renderList();
+    sbToast(`Couldn’t rename: ${e.message}`);
+  }
+}
+// An inline text box over a title; Enter keeps it, Escape or clicking away cancels.
+function sbInlineEdit(host, value, onDone) {
+  const inp = document.createElement('input');
+  inp.type = 'text'; inp.className = 'sbRename'; inp.value = value; inp.maxLength = 200;
+  inp.setAttribute('aria-label', 'Session name'); inp.dataset.testid = 'name-session';
+  host.classList.add('renaming');
+  host.appendChild(inp);
+  state.sbRenaming = true;
+  let done = false;
+  const finish = (keep) => {
+    if (done) return; done = true;
+    state.sbRenaming = false;
+    host.classList.remove('renaming');
+    inp.remove();
+    if (keep) onDone(inp.value); else renderList();
+  };
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(false));
+  inp.addEventListener('click', (e) => e.stopPropagation());
+  inp.focus(); inp.select();
+}
+function sbStartRename(id) {
+  const row = document.querySelector(`#chatList .item[data-id="${id}"]`);
+  if (!row) { if (state.chat?.session_id === id) return sbStartHeaderRename(); return; }
+  sbInlineEdit(row, state.byId.get(id)?.title || '', (v) => sbRename(id, v));
+}
+
+// ---- the row menu (right-click, long-press, or the … button), also the header's … ----
+function sbChatFor(id) {
+  const c = state.byId.get(id);
+  if (c) return c;
+  if (state.chat?.session_id === id) return { session_id: id, title: state.chat.title, updated: state.chat.updated, row: {}, prs: [] };
+  return null;
+}
+function sessionMenu(c) {
+  const id = c.session_id, r = sbRowOf(c);
+  const working = r.state === 'running' || r.state === 'awaiting';
+  const pr = mainPr(c);
+  const sections = sbSections();
+  const more = [
+    { label: 'Copy session ID', act: () => sbCopyId(c) },
+    { label: 'Export', act: () => sbExport(c) },
+  ];
+  return [
+    pr && { label: 'Open PR', key: 'g', act: () => window.open(pr.url, '_blank', 'noopener') },
+    '-',
+    { label: c.pinned ? 'Unpin' : 'Pin', key: 'p', act: () => sbPin(c) },
+    { label: r.unread ? 'Mark as read' : 'Mark as unread', key: 'u', disabled: working, reason: 'This session is still working or needs your input.', act: () => sbMarkUnread(c, !r.unread) },
+    r.completable && { label: 'Mark as completed', key: 'u', act: () => sbComplete(c) },
+    { label: 'Rename', key: 'r', act: () => sbStartRename(id) },
+    '-',
+    { label: 'Move to section', sub: () => [
+      ...sections.map((n) => ({ label: n, checked: c.group === n, act: () => (c.group === n ? null : sbMove(c, n)) })),
+      sections.length && '-',
+      { label: 'New section', act: () => sbNewSection(c) },
+      c.group && { label: `Remove from ${c.group}`, act: () => sbMove(c, null) },
+    ] },
+    '-',
+    mqPhone.matches && state.chat?.session_id === id && { label: $('#chatHeader').classList.contains('tools-open') ? 'Hide find and view' : 'Find and view', act: toggleTools },
+    { label: 'Fork', key: 'f', disabled: !!c._new, act: () => sbFork(c) },
+    { label: 'More', sub: () => more },
+    '-',
+    { label: c.archived ? 'Unarchive' : 'Archive', key: 'a', act: () => sbArchive(c, !c.archived) },
+    c.hidden ? { label: 'Restore', act: () => { sbPatch([id], { hidden: undefined }); sbSet('hide', id, { on: false }); } }
+      : { label: 'Delete', key: 'Backspace', keyLabel: '⌫', danger: true, act: (ev) => sbDelete(c, ev?.shiftKey) },
+  ];
+}
+
+// A small menu: groups split by '-', single-letter keys while it is open, ▸ submenus
+// beside it (a sheet from the bottom on a phone, where submenus open in place).
+function sbOpenMenu(items, at, { label = 'Menu', onClose } = {}) {
+  sbCloseMenu();
+  const root = document.createElement('div');
+  root.className = 'sbMenuLayer';
+  document.body.appendChild(root);
+  const phone = mqPhone.matches;
+  const panels = [];
+  const openedAt = Date.now();
+  const clean = (list) => {
+    const out = [];
+    for (const x of list) { if (!x) continue; if (x === '-') { if (out.length && out.at(-1) !== '-') out.push('-'); } else out.push(x); }
+    while (out.at(-1) === '-') out.pop();
+    return out;
+  };
+  const draw = (list, level, anchorRect, title) => {
+    panels.splice(level).forEach((p) => p.el.remove());
+    const el = document.createElement('div');
+    el.className = 'ctxMenu' + (phone ? ' sheet' : '');
+    el.setAttribute('role', 'menu'); el.setAttribute('aria-label', title || label);
+    const its = clean(list);
+    el.innerHTML = (phone && level ? '<button type="button" class="ctxItem back" data-back role="menuitem"><svg><use href="#i-back"/></svg><span class="l">Back</span></button><div class="ctxSep"></div>' : '')
+      + its.map((x, k) => (x === '-' ? '<div class="ctxSep" role="separator"></div>'
+        : `<button type="button" class="ctxItem ${x.danger ? 'danger' : ''}" role="${x.checked != null ? 'menuitemcheckbox' : 'menuitem'}" ${x.checked != null ? `aria-checked="${!!x.checked}"` : ''} data-k="${k}" ${x.disabled ? 'aria-disabled="true"' : ''} ${x.disabled && x.reason ? `title="${esc(x.reason)}"` : ''}>`
+          + `<span class="ck">${x.checked ? '<svg><use href="#i-check"/></svg>' : ''}</span><span class="l">${esc(x.label)}</span>`
+          + (x.sub ? '<svg class="sub"><use href="#i-right"/></svg>' : x.key ? `<kbd>${esc(x.keyLabel || x.key.toUpperCase())}</kbd>` : '') + '</button>')).join('');
+    root.appendChild(el);
+    const panel = { el, its, level };
+    panels[level] = panel;
+    if (!phone) {
+      const w = el.offsetWidth, h = el.offsetHeight;
+      let x = anchorRect ? anchorRect.right - 2 : at.x, y = anchorRect ? anchorRect.top - 4 : at.y;
+      if (anchorRect && x + w > innerWidth - 6) x = anchorRect.left - w + 2;
+      if (x + w > innerWidth - 6) x = innerWidth - w - 6;
+      if (y + h > innerHeight - 6) y = Math.max(6, innerHeight - h - 6);
+      el.style.left = Math.max(6, x) + 'px'; el.style.top = Math.max(6, y) + 'px';
+    } else panels.slice(0, level).forEach((p) => p.el.classList.add('under'));
+    el.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-back]')) { panels.splice(level).forEach((p) => p.el.remove()); panels[level - 1]?.el.classList.remove('under'); return; }
+      const b = ev.target.closest('.ctxItem[data-k]');
+      // The tap that opened it (a long press) can land on an item as the menu appears: ignore it.
+      if (b && Date.now() - openedAt > 350) choose(panel, Number(b.dataset.k), b, ev);
+    });
+    if (!phone) el.addEventListener('mouseover', (ev) => {
+      const b = ev.target.closest('.ctxItem[data-k]');
+      if (!b) return;
+      const x = its[Number(b.dataset.k)];
+      if (x.sub && !x.disabled) { if (panels[level + 1]?.from !== b) openSub(panel, x, b); }
+      else panels.splice(level + 1).forEach((p) => p.el.remove());
+    });
+    (el.querySelector('.ctxItem:not([aria-disabled])') || el).focus({ preventScroll: true });
+    return panel;
+  };
+  const openSub = (panel, x, b) => { const p = draw(x.sub(), panel.level + 1, b.getBoundingClientRect(), x.label); p.from = b; };
+  const choose = (panel, k, b, ev) => {
+    const x = panel.its[k];
+    if (!x || x === '-' || x.disabled) return;
+    if (x.sub) return openSub(panel, x, b || panel.el.querySelector(`[data-k="${k}"]`));
+    sbCloseMenu();
+    x.act?.(ev);
+  };
+  const onKey = (ev) => {
+    const top = panels.at(-1);
+    if (!top) return;
+    const btns = [...top.el.querySelectorAll('.ctxItem:not([aria-disabled])')];
+    const at_ = btns.indexOf(document.activeElement);
+    if (ev.key === 'Escape') { ev.preventDefault(); if (panels.length > 1) { panels.pop().el.remove(); panels.at(-1).el.classList.remove('under'); panels.at(-1).el.querySelector('.ctxItem')?.focus(); } else sbCloseMenu(); return; }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const n = btns.length; btns[(Math.max(at_, ev.key === 'ArrowDown' ? -1 : 0) + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n]?.focus(); return; }
+    if (ev.key === 'ArrowRight' && document.activeElement?.dataset.k) { const x = top.its[Number(document.activeElement.dataset.k)]; if (x?.sub) { ev.preventDefault(); openSub(top, x, document.activeElement); } return; }
+    if (ev.key === 'ArrowLeft' && panels.length > 1) { ev.preventDefault(); panels.pop().el.remove(); return; }
+    if (ev.key === 'Enter' || ev.key === ' ') { if (document.activeElement?.dataset.k) { ev.preventDefault(); choose(top, Number(document.activeElement.dataset.k), document.activeElement, ev); } return; }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const want = ev.key === 'Backspace' ? 'Backspace' : ev.key.length === 1 ? ev.key.toLowerCase() : null;
+    const k = want && top.its.findIndex((x) => x && x !== '-' && !x.disabled && x.key === want);
+    if (k >= 0) { ev.preventDefault(); choose(top, k, null, ev); }
+  };
+  const onDown = (ev) => { if (!ev.target.closest('.ctxMenu')) sbCloseMenu(); };
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => document.addEventListener('pointerdown', onDown, true), 0);
+  const onScroll = (ev) => { if (!ev.target.closest?.('.ctxMenu')) sbCloseMenu(); };
+  window.addEventListener('resize', sbCloseMenu);
+  document.addEventListener('scroll', onScroll, true);
+  state.sbMenu = { root, close: () => {
+    document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
+    window.removeEventListener('resize', sbCloseMenu); document.removeEventListener('scroll', onScroll, true);
+    root.remove(); onClose?.();
+  } };
+  if (phone) root.classList.add('sheetLayer');
+  draw(items, 0, null, label);
+}
+function sbCloseMenu() { const m = state.sbMenu; state.sbMenu = null; m?.close(); }
+function sbRowMenu(id, at, anchorEl) {
+  const c = sbChatFor(id);
+  if (!c) return;
+  const row = anchorEl?.closest('.item');
+  row?.classList.add('menuOpen');
+  sbOpenMenu(sessionMenu(c), at, { label: `More options for ${c.title}`, onClose: () => row?.classList.remove('menuOpen') });
+}
+
+// Row buttons and gestures: …, the unread dot, right-click, long-press, double-click to rename.
+$('#chatList').addEventListener('click', (e) => {
+  if (e.target.closest('.sbRename')) { e.stopPropagation(); return; }
+  const more = e.target.closest('[data-sb-more]');
+  if (more) {
+    e.stopPropagation(); e.preventDefault();
+    const r = more.getBoundingClientRect();
+    return sbRowMenu(more.dataset.sbMore, { x: r.left, y: r.bottom + 2 }, more);
+  }
+  const dot = e.target.closest('[data-sb-read]');
+  if (dot) { e.stopPropagation(); e.preventDefault(); const c = state.byId.get(dot.dataset.sbRead); if (c) sbMarkUnread(c, false); return; }
+  if (state.sbLongPressed) { state.sbLongPressed = false; e.stopPropagation(); e.preventDefault(); }
+}, true);
+$('#chatList').addEventListener('contextmenu', (e) => {
+  const item = e.target.closest('.item[data-id]');
+  if (!item || e.target.closest('.sbRename')) return;
+  e.preventDefault();
+  sbRowMenu(item.dataset.id, { x: e.clientX, y: e.clientY }, item);
+});
+$('#chatList').addEventListener('dblclick', (e) => {
+  const t = e.target.closest('.item[data-id] .t');
+  if (t) { e.preventDefault(); sbStartRename(t.closest('.item').dataset.id); }
+});
+(() => { // long-press on touch screens (iOS has no contextmenu event)
+  let timer = null, start = null;
+  $('#chatList').addEventListener('touchstart', (e) => {
+    const item = e.target.closest('.item[data-id]');
+    if (!item || e.touches.length > 1 || e.target.closest('.sbRename, button')) return;
+    start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    timer = setTimeout(() => { timer = null; state.sbLongPressed = true; navigator.vibrate?.(10); sbRowMenu(item.dataset.id, start, item); }, 480);
+  }, { passive: true });
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  $('#chatList').addEventListener('touchmove', (e) => { if (timer && start && Math.hypot(e.touches[0].clientX - start.x, e.touches[0].clientY - start.y) > 10) cancel(); }, { passive: true });
+  $('#chatList').addEventListener('touchend', () => { cancel(); setTimeout(() => { state.sbLongPressed = false; }, 400); });
+  $('#chatList').addEventListener('touchcancel', cancel);
+})();
+
+// ---- Group and sort ----
+function sbGroupSortMenu() {
+  const v = sbView();
+  const radio = (label, on, act) => ({ label, checked: on, act });
+  const isDefault = JSON.stringify({ group: v.group, sort: v.sort, dir: v.dir, meta: v.meta }) === JSON.stringify(SB_DEFAULT);
+  return [
+    { label: 'Group by', sub: () => [
+      radio('Date', v.group === 'date', () => setSbView({ group: 'date' })),
+      radio('Folder', v.group === 'folder', () => setSbView({ group: 'folder' })),
+      radio('None', v.group === 'none', () => setSbView({ group: 'none' })),
+    ] },
+    { label: 'Sort by', sub: () => [
+      radio('Last updated', v.sort === 'updated', () => setSbView({ sort: 'updated', dir: 'desc' })),
+      radio('Date created', v.sort === 'created', () => setSbView({ sort: 'created', dir: 'desc' })),
+      radio('Name', v.sort === 'name', () => setSbView({ sort: 'name', dir: 'asc' })),
+      '-',
+      radio('Descending', v.dir === 'desc', () => setSbView({ dir: 'desc' })),
+      radio('Ascending', v.dir === 'asc', () => setSbView({ dir: 'asc' })),
+    ] },
+    { label: 'Show', sub: () => [
+      { label: 'Metadata', checked: !!v.meta, act: () => setSbView({ meta: !v.meta }) },
+      { label: 'Archived', checked: $('#showArchived').checked, act: () => { $('#showArchived').checked = !$('#showArchived').checked; renderList(); } },
+    ] },
+    '-',
+    { label: 'Reset to defaults', disabled: isDefault, reason: 'Grouping and sorting are already at their defaults.', act: () => { ls.set('sbView', {}); renderList(); } },
+    { label: 'New section', act: () => sbNewSection(null) },
+  ];
+}
+(() => { // the Group and sort button beside the search box
+  const box = document.querySelector('#sidebar .searchBox');
+  if (!box) return;
+  const row = document.createElement('div');
+  row.className = 'sbSearchRow';
+  box.replaceWith(row);
+  row.appendChild(box);
+  const b = document.createElement('button');
+  b.type = 'button'; b.id = 'sbGroupSort'; b.className = 'icon sbGroupSort';
+  b.title = 'Group and sort'; b.setAttribute('aria-label', 'Group and sort');
+  b.innerHTML = '<svg><use href="#i-sortlines"/></svg>';
+  row.appendChild(b);
+  b.addEventListener('click', () => { const r = b.getBoundingClientRect(); b.setAttribute('aria-expanded', 'true'); sbOpenMenu(sbGroupSortMenu(), { x: r.left, y: r.bottom + 4 }, { label: 'Group and sort', onClose: () => b.setAttribute('aria-expanded', 'false') }); });
+  $('#q').title = 'Search sessions: filters titles as you type; press Enter to search inside messages';
+})();
+
+// ---- unread: a turn that ended while the chat wasn't on screen ----
+// The open chat counts as seen (on a phone, only while its screen is showing).
+function sbNoteViewed() {
+  const c = state.chat;
+  if (!c || c._new || c.subagent || document.visibilityState !== 'visible') return;
+  if (mqPhone.matches && document.body.dataset.view !== 'chat') return;
+  if (state.sbKeepUnread === c.session_id) return;
+  const li = state.byId.get(c.session_id);
+  const upd = li?.updated || c.updated;
+  state.sbSeen ||= new Map();
+  if (state.sbSeen.get(c.session_id) === upd && !li?.row?.unread) return;
+  state.sbSeen.set(c.session_id, upd);
+  if (li?.row?.unread) sbPatch([c.session_id], (x) => ({ row: sbRow(x, { state: 'idle', unread: undefined, explicitUnread: undefined }) }));
+  api('/api/sidebar/seen', { method: 'POST', body: JSON.stringify({ session_id: c.session_id, updated: upd }) }).catch(() => {});
+}
+document.addEventListener('visibilitychange', sbNoteViewed);
+
+// ---- toast with Undo (Ctrl+Z while it shows) ----
+function sbToast(text, undo) {
+  let el = $('#sbToast');
+  if (!el) { el = document.createElement('div'); el.id = 'sbToast'; el.className = 'sbToast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  clearTimeout(state.sbToastTimer);
+  el.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button" class="linkish" data-undo>Undo</button>' : ''}`;
+  el.classList.add('show');
+  state.sbUndo = undo || null;
+  if (undo) el.querySelector('[data-undo]').onclick = () => { const u = state.sbUndo; state.sbUndo = null; el.classList.remove('show'); u?.(); };
+  state.sbToastTimer = setTimeout(() => { el.classList.remove('show'); state.sbUndo = null; }, 6000);
+}
+document.addEventListener('keydown', (e) => {
+  if (!state.sbUndo || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
+  if (e.target.closest?.('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  $('#sbToast [data-undo]')?.click();
+});
+
+// ---- a small dialog: confirm, or ask for a name ----
+function sbDialog({ title, body = '', ok = 'OK', danger = false, input = null, value = '' }) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'sbDlgWrap';
+    wrap.innerHTML = `<div class="sbDlg" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${body ? `<p>${esc(body)}</p>` : ''}${input ? `<input type="text" class="sbDlgInput" aria-label="${esc(input)}" placeholder="${esc(input)}" value="${esc(value)}" maxlength="60">` : ''}<div class="sbDlgBtns"><button type="button" data-no>Cancel</button><button type="button" class="${danger ? 'danger' : 'primary'}" data-yes>${esc(ok)}</button></div></div>`;
+    document.body.appendChild(wrap);
+    const inp = wrap.querySelector('input');
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
+    const yes = () => done(input ? inp.value : true);
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(input ? null : false); } else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); yes(); } };
+    document.addEventListener('keydown', key, true);
+    wrap.querySelector('[data-no]').onclick = () => done(input ? null : false);
+    wrap.querySelector('[data-yes]').onclick = yes;
+    wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) done(input ? null : false); });
+    (inp || wrap.querySelector('[data-yes]')).focus();
+  });
+}
+
+// ---------------- header: rename in place, the … session menu, working spinner, branch row ----------------
+function sbSetHeaderTitle() {
+  const c = state.chat;
+  if (!c) return;
+  $('#chatTitle').textContent = c.subagent ? `${c.title} › ${c.subagent_description || c.subagent}` : c.title;
+  updateLivePill();
+  renderHeaderExtras();
+}
+function sbStartHeaderRename() {
+  const c = state.chat;
+  if (!c || c.subagent || c._new) return;
+  const line = $('#hdrLine');
+  sbInlineEdit(line, c.title || '', (v) => sbRename(c.session_id, v));
+}
+// The fixed prompts the desktop app's branch row sends.
+const BRANCH_PROMPTS = {
+  commit: 'Commit the working tree changes with a sensible message.',
+  pr: 'Create a pull request for these changes.',
+  draft: 'Create a draft pull request for these changes.',
+};
+function sbSendPrompt(text) {
+  const c = state.chat;
+  if (!c || c.subagent) return;
+  if (state.pending && !state.pending.done) return replyNotice('Available once Claude finishes this turn.', true);
+  if (state.replyMode !== 'continue') setReplyMode('continue');
+  $('#reply').value = text;
+  autoGrow($('#reply')); updateSendButton();
+  $('#replyBar').requestSubmit();
+}
+// The branch row's +A −D opens the Changes pane.
+function openChangesView() { openChanges(); }
+function sbChatEdits(c) {
+  let add = 0, del = 0;
+  for (const e of c.entries || []) {
+    if (e.dead || e.sidechain || e.role !== 'assistant') continue;
+    for (const t of e.tools || []) if (t.stat && !/[\\/]\.claude[\\/]/.test(t.stat.file)) { add += t.stat.add || 0; del += t.stat.del || 0; }
+  }
+  return { add, del };
+}
+function renderHeaderExtras() {
+  const c = state.chat;
+  const head = $('#chatHeader');
+  if (!c || !head) return;
+  const title = $('#chatTitle');
+  // Title, … and the spinner on one line.
+  let line = $('#hdrLine');
+  if (!line) {
+    line = document.createElement('div');
+    line.id = 'hdrLine'; line.className = 'hdrLine';
+    title.replaceWith(line);
+    line.appendChild(title);
+    line.insertAdjacentHTML('beforeend', '<i class="hdrSpin hidden" title="Working…" aria-label="Working…"></i><button type="button" id="hdrMore" class="icon hdrMore" data-testid="session-title-menu"><svg><use href="#i-more"/></svg></button>');
+    title.tabIndex = 0;
+    title.setAttribute('role', 'button');
+    title.addEventListener('click', (e) => { if (!e.target.closest('.livePill')) sbStartHeaderRename(); });
+    title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sbStartHeaderRename(); } });
+    const menu = (at) => { const cur = state.chat && sbChatFor(state.chat.session_id); if (cur) sbOpenMenu(sessionMenu(cur), at, { label: `More options for ${cur.title}` }); };
+    title.addEventListener('contextmenu', (e) => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }); });
+    $('#hdrMore').addEventListener('click', () => { const r = $('#hdrMore').getBoundingClientRect(); menu({ x: r.left, y: r.bottom + 4 }); });
+  }
+  const li = state.byId.get(c.session_id);
+  const sub = !!c.subagent || !!c._new;
+  title.title = title.scrollWidth > title.clientWidth ? c.title : 'Rename';
+  title.classList.toggle('renamable', !sub);
+  $('#hdrMore').classList.toggle('hidden', sub);
+  $('#hdrMore').setAttribute('aria-label', `More options for ${c.title}`);
+  const busy = (li && sbRowOf(li).state === 'running') || li?.live?.status === 'busy' || !!(state.pending && !state.pending.done && state.pending.sessionId === c.session_id);
+  line.querySelector('.hdrSpin').classList.toggle('hidden', !busy);
+  head.classList.toggle('hdrBusy', busy);
+  // Branch row: branch, +A −D (opens Changes), Commit, Create PR ▾ or the PR.
+  let br = $('#branchRow');
+  const branch = c.git_branch && c.git_branch !== 'HEAD' ? c.git_branch : null;
+  if (!branch || sub) { br?.remove(); return; }
+  if (!br) {
+    br = document.createElement('div');
+    br.id = 'branchRow'; br.className = 'branchRow'; br.setAttribute('aria-label', 'Repository and pull request controls');
+    head.querySelector('.titleRow').after(br);
+    br.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.getAttribute('aria-disabled') === 'true') return;
+      if (b.dataset.br === 'diff') return openChangesView();
+      if (b.dataset.br === 'commit') return sbSendPrompt(BRANCH_PROMPTS.commit);
+      if (b.dataset.br === 'pr') return sbSendPrompt(BRANCH_PROMPTS.pr);
+      if (b.dataset.br === 'prmenu') {
+        const r = b.getBoundingClientRect(), cur = state.byId.get(state.chat?.session_id);
+        const repo = cur?.prs?.find((p) => p.repo)?.repo;
+        sbOpenMenu([
+          { label: 'Create PR', checked: true, act: () => sbSendPrompt(BRANCH_PROMPTS.pr) },
+          { label: 'Create draft PR', checked: false, act: () => sbSendPrompt(BRANCH_PROMPTS.draft) },
+          repo && '-',
+          repo && { label: 'Manually create PR', act: () => window.open(`https://github.com/${repo}/compare/${encodeURIComponent(state.chat.git_branch)}?expand=1`, '_blank', 'noopener') },
+        ], { x: r.left, y: r.bottom + 4 }, { label: 'More PR options' });
+      }
+    });
+  }
+  const { add, del } = sbChatEdits(c);
+  const pr = li && mainPr(li);
+  const open = pr && /open|draft/i.test(pr.state || 'open');
+  const wait = busy ? 'Available once Claude finishes this turn.' : '';
+  const dis = (why) => (why ? `aria-disabled="true" title="${esc(why)}"` : '');
+  br.innerHTML = `<span class="brName" title="${esc(branch)}"><svg><use href="#i-branch"/></svg>${esc(branch)}</span>`
+    + (add || del ? `<button type="button" class="brDiff" data-br="diff" title="Show changes"><span class="add">+${add}</span><span class="del">−${del}</span></button>` : '')
+    + '<span class="fill"></span>'
+    + (add || del ? `<button type="button" class="brBtn" data-br="commit" ${dis(wait)}>Commit</button>` : '')
+    + (open ? `<a class="brPr ${prState(pr)[2]}" href="${esc(pr.url)}" target="_blank" rel="noopener"><svg><use href="#i-${prState(pr)[1]}"/></svg>#${esc(pr.n)} · ${prState(pr)[0]}</a>`
+      : `<span class="brSplit"><button type="button" class="brBtn" data-br="pr" ${dis(wait)}>Create PR</button><button type="button" class="brBtn brCaret" data-br="prmenu" aria-label="More PR options" ${dis(wait)}><svg><use href="#i-down"/></svg></button></span>`);
+}
