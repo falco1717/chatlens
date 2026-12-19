@@ -1374,11 +1374,12 @@ function drawPending(scroll) {
     pendingRaf = 0;
     const p = state.pending; // read now: it may have settled since this was queued
     let el = $('#pendingTurn');
-    if (!p || state.chat?.session_id !== p.sessionId) { el?.remove(); return; }
+    if (!p || state.chat?.session_id !== p.sessionId) { el?.remove(); drawPrompts(); return; }
     const t = $('#transcript');
     const stick = scroll || t.scrollTop + t.clientHeight > t.scrollHeight - 160;
     if (!el) { el = document.createElement('div'); el.id = 'pendingTurn'; }
-    t.appendChild(el); // always last
+    const dock = $('#promptDock');
+    if (dock) t.insertBefore(el, dock); else t.appendChild(el); // always last (but above its cards)
     const r = p.reply;
     const earlier = (p.history || []).map((h) => `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(h.files)}${h.text ? `<div class="body">${esc(h.text)}</div>` : ''}</div>
@@ -1391,6 +1392,7 @@ function drawPending(scroll) {
         ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
         ${p.done && !p.relayed ? '' : `<div class="pendingStatus">${esc(p.status || '')}</div>`}
       </div>` + queued;
+    drawPrompts();
     if (stick) t.scrollTop = t.scrollHeight;
   });
 }
@@ -1658,6 +1660,9 @@ function applyEvent(conv, reply, ev, d, status = setStatus) {
   else if (ev === 'fast') fastResult(d);
   else if (ev === 'done') { reply.cost_usd = d.cost_usd; reply.duration_ms = d.duration_ms; if (d.error) reply.error = d.error; }
   else if (ev === 'error') reply.error = d.message;
+  else if (ev === 'prompt') { (reply.prompts ||= []).push(d); status(d.kind === 'question' ? 'Claude is asking you something…' : d.kind === 'plan' ? 'Claude has a plan for you to review…' : 'Waiting for your OK…'); }
+  else if (ev === 'prompt_closed') reply.prompts = (reply.prompts || []).filter((x) => x.id !== d.id);
+  else if (ev === 'mode') modeChanged(reply, d.mode);
 }
 // The machine the chats live on (its hostname, reported by the server).
 function PC() { return state.byId?.get(state.chat?.session_id)?.pc_name || state.pcName || 'your PC'; }
@@ -1719,6 +1724,11 @@ async function follow(conv, reply, firstResponse, hooks) {
     if (ev === 'end') { ended = true; return; }
     applyEvent(conv, reply, ev, d, hooks.status);
     if (/^(chatlens_)?permission_request$/.test(ev) && conv.sessionId) permissionAsked(conv.sessionId, d); // Claude needs your OK to use a tool
+    // A card in a reply ChatLens runs: a tool to allow, a question, or a plan to review.
+    if (ev === 'prompt' && conv.sessionId && d) {
+      if (d.kind === 'permission') permissionAsked(conv.sessionId, { tool_name: d.tool, input: d.input, description: d.description, id: d.id });
+      else notify('question', conv.sessionId, d.kind === 'plan' ? 'Claude has a plan for you to review' : String(d.input?.questions?.[0]?.question || 'Claude is asking you a question').slice(0, 200), d.id);
+    }
     if (ev === 'conversation') { if (!hooks.inline) { if (state.streaming) state.streaming.convId = d.id; ls.set('conv', d.id); } hooks.onConversation?.(d.id); }
     hooks.update();
   };
@@ -2119,7 +2129,7 @@ function sendDecision(card, text) {
 }
 
 $('#transcript').addEventListener('click', (ev) => {
-  const card = ev.target.closest('.decCard.open');
+  const card = ev.target.closest('.decCard.open:not(.promptCard)');
   if (!card) return;
   const act = ev.target.closest('.decAct');
   if (act) return sendDecision(card, act.dataset.text);
@@ -2135,7 +2145,7 @@ $('#transcript').addEventListener('click', (ev) => {
   if (ev.target.closest('.decSend')) submitAnswers(card);
 });
 $('#transcript').addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && ev.target.matches('.decOther')) { ev.preventDefault(); submitAnswers(ev.target.closest('.decCard')); }
+  if (ev.key === 'Enter' && ev.target.matches('.decOther') && !ev.target.closest('.promptCard')) { ev.preventDefault(); submitAnswers(ev.target.closest('.decCard')); }
 });
 
 function submitAnswers(card) {
@@ -2155,6 +2165,253 @@ function submitAnswers(card) {
     ? `My answer to your question "${lines[0].q}": ${lines[0].a}`
     : 'My answers to your questions:\n' + lines.map((l) => `- ${l.q} → ${l.a}`).join('\n');
   sendDecision(card, text);
+}
+
+// ---------------- cards for a reply ChatLens is running ----------------
+// When a reply sent from here needs your OK (a tool that asks first, Claude's
+// questions, a plan), Claude Code waits and the request shows as a card above the
+// message box, one at a time, worded like the desktop app's. The answer goes
+// straight back into that same running turn.
+const fileOf = (inp) => inp?.file_path || inp?.notebook_path || inp?.path || '';
+const meta = (s) => `<code class="meta">${esc(s)}</code>`;
+function promptTitle(q) {
+  const i = q.input || {}, f = fileOf(i) ? meta(baseName(fileOf(i))) : '';
+  const ask = (verb, obj = '') => `Allow Claude to <b>${verb}</b>${obj ? ' ' + obj : ''}?`;
+  switch (q.tool) {
+    case 'Bash': case 'PowerShell': return ask('run this command');
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return ask('edit', f);
+    case 'Write': return ask('write', f);
+    case 'Read': return ask('read', f);
+    case 'WebFetch': { let host = ''; try { host = new URL(i.url).hostname; } catch { /* */ } return host ? ask('fetch', meta(host)) : ask('fetch a web page'); }
+    case 'Glob': return ask('find files');
+    case 'Grep': return ask('search files');
+    case 'WebSearch': return ask('search the web');
+    case 'Task': case 'Agent': return ask('run an agent');
+    case 'Skill': return ask('run skill', i.skill || i.name ? meta(i.skill || i.name) : '');
+    case 'Workflow': return ask('run the workflow', i.name ? meta(i.name) : '');
+  }
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(q.tool);
+  if (mcp) return `Allow Claude to <b>use ${esc(mcp[2])} from</b> ${esc(mcp[1].replace(/_/g, ' '))}?`;
+  return ask(`use ${esc(q.tool)}`);
+}
+function promptDetail(q) {
+  const i = q.input || {};
+  if (typeof i.command === 'string') return `<pre class="promptCmd">${esc(i.command)}</pre>`;
+  if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(q.tool)) return `<div class="promptPath">${esc(fileOf(i))}</div>${diffHTML(q.tool, JSON.stringify(i))}`;
+  if (i.url) return `<pre class="promptCmd">${esc(i.url)}</pre>`;
+  if (i.query || i.pattern) return `<pre class="promptCmd">${esc(i.query || i.pattern)}</pre>`;
+  if (q.tool === 'Read' && fileOf(i)) return `<div class="promptPath">${esc(fileOf(i))}</div>`;
+  const json = JSON.stringify(i, null, 2);
+  return json && json !== '{}' ? `<pre class="promptCmd">${esc(json.length > 3000 ? json.slice(0, 3000) + '\n…' : json)}</pre>` : '';
+}
+function promptCardHTML(q, waiting) {
+  const head = `data-pid="${esc(q.id)}" data-kind="${q.kind}"`;
+  const more = `<div class="decNote more${waiting ? '' : ' hidden'}">${waiting} more waiting</div>`;
+  if (q.kind === 'question') {
+    const list = q.input?.questions || [];
+    const qs = list.map((qq, qi) => {
+      const type = qq.multiSelect ? 'checkbox' : 'radio', name = `pq-${esc(q.id)}-${qi}`;
+      const row = (val, lbl, desc, other) => `<label class="qOpt"><input type="${type}" name="${name}" value="${esc(val)}"${other ? ' data-other="1"' : ''}><span class="qText"><span class="lbl">${esc(lbl)}</span>${desc ? `<span class="desc">${esc(desc)}</span>` : ''}</span></label>`;
+      return `<div class="decQ${qi ? ' hidden' : ''}" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}" data-text="${esc(qq.question)}">
+        <div class="decHead">${qq.header ? `<span class="decTag">${esc(qq.header)}</span>` : ''}${esc(qq.question)}</div>
+        <div class="qOpts">${(qq.options || []).map((o) => row(o.label, o.label, o.description)).join('')}${row('', 'Other', '', true)}</div>
+        <textarea class="qOtherText hidden" rows="1" aria-label="Other option" placeholder="Type your own answer here"></textarea></div>`;
+    }).join('');
+    const pager = list.length > 1 ? `<div class="qPager"><button type="button" class="iconBtn" data-act="prev" aria-label="Show previous question">‹</button><span class="qPos">1 of ${list.length}</span><button type="button" class="iconBtn" data-act="next-page" aria-label="Show next question">›</button></div>` : '';
+    return `<div class="decCard open promptCard" ${head} data-at="0">${pager}${qs}
+      <div class="promptFoot"><button type="button" data-act="skip">Skip</button><button type="button" class="primary" data-act="next" title="Ctrl+Enter">${list.length > 1 ? 'Next' : 'Submit'}</button></div>${more}</div>`;
+  }
+  if (q.kind === 'plan') {
+    const plan = q.input?.plan || '';
+    return `<div class="decCard open promptCard" ${head}>
+      <div class="promptPlan body">${plan.trim() ? linkify(md(plan)) : '<p class="muted">Claude hasn’t written a plan, so there’s nothing to review.</p>'}</div>
+      <div class="promptNote hidden"><div class="noteHead"><button type="button" class="iconBtn" data-act="back" aria-label="Back">‹</button><b>Plan feedback</b></div>
+        <textarea class="promptMsg" rows="2" placeholder="What should change?"></textarea>
+        <div class="promptFoot"><button type="button" class="primary" data-act="revise" disabled title="Say what should change.">Revise</button></div></div>
+      <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise…</button><button type="button" data-act="accept-default">Accept</button><span class="split"><button type="button" class="primary" data-act="accept" title="Ctrl+Enter">Accept and allow edits</button><button type="button" class="primary caret" data-act="menu" aria-label="More accept options">▾</button>
+        <span class="promptMenu hidden"><button type="button" data-act="accept-auto">Accept and use auto mode</button><button type="button" data-act="accept-bypass">Accept and bypass permissions</button></span></span></div>${more}</div>`;
+  }
+  const lede = q.input?.description ? `<div class="promptLede">${esc(q.input.description)}</div>` : '';
+  return `<div class="decCard open promptCard" ${head}><div class="promptTitle">${promptTitle(q)}</div>${lede}${promptDetail(q)}
+    <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Note for Claude" placeholder="Tell Claude what to do instead"></textarea>
+      <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="primary" data-act="deny-note" disabled title="Write a note first.">Deny and send</button></div></div>
+    <div class="promptFoot main"><button type="button" data-act="deny" title="Esc">Deny</button><button type="button" data-act="note">Add note</button>${q.suggestions?.length ? `<button type="button" data-act="always" title="${esc(alwaysTip(q.suggestions))} (Ctrl+Shift+Enter)">Always allow</button>` : ''}<span class="split"><button type="button" class="primary" data-act="allow" title="Ctrl+Enter">Allow once</button><button type="button" class="primary caret" data-act="menu" aria-label="More allow options">▾</button>
+      <span class="promptMenu hidden"><button type="button" data-act="allow-auto">Allow and switch to Auto<span class="desc">Auto reviews the rest of this session.</span></button></span></span></div>${more}</div>`;
+}
+// What "Always allow" saves, in the desktop app's words.
+const ALWAYS_WHERE = { session: 'Applies to this session only', projectSettings: 'Saves to project settings', localSettings: 'Saves to local project settings', userSettings: 'Saves to user settings (all projects)' };
+function alwaysTip(sugs) {
+  const s = sugs[0] || {};
+  if (s.type === 'setMode' && s.mode === 'acceptEdits') return 'Switches this session to Accept edits';
+  return ALWAYS_WHERE[s.destination] || 'Don’t ask again for this tool';
+}
+// Drawn only when the open request changes, so typing in a card isn't lost.
+function drawPrompts() {
+  const p = state.pending, t = $('#transcript');
+  const open = p && !p.done && state.chat?.session_id === p.sessionId ? (p.reply.prompts || []) : [];
+  let dock = $('#promptDock');
+  if (!open.length) { dock?.remove(); return; }
+  const key = open[0].id + '+' + (open.length - 1);
+  if (dock?.dataset.key === key) return;
+  if (!dock) { dock = document.createElement('div'); dock.id = 'promptDock'; dock.className = 'entry assistant'; t.appendChild(dock); }
+  const same = dock.dataset.key?.split('+')[0] === open[0].id;
+  dock.dataset.key = key;
+  if (same) { const n = dock.querySelector('.decNote.more'); if (n) { n.textContent = `${open.length - 1} more waiting`; n.classList.toggle('hidden', open.length < 2); } return; } // only the queue count changed
+  dock.innerHTML = promptCardHTML(open[0], open.length - 1);
+  syncPromptButtons(dock.querySelector('.promptCard'));
+  t.scrollTop = t.scrollHeight;
+}
+async function answerPrompt(card, decision) {
+  const p = state.pending;
+  if (!p?.conv?.id || card.classList.contains('sending')) return;
+  card.classList.add('sending');
+  card.querySelectorAll('button, input, textarea').forEach((b) => (b.disabled = true));
+  try {
+    await api('/api/prompt-answer', { method: 'POST', body: JSON.stringify({ conversation_id: p.conv.id, id: card.dataset.pid, decision }) });
+    p.reply.prompts = (p.reply.prompts || []).filter((x) => x.id !== card.dataset.pid);
+    p.status = decision.allow || decision.answers ? 'Continuing…' : 'Telling Claude…';
+    drawPending();
+  } catch (e) {
+    card.classList.remove('sending');
+    card.querySelectorAll('button, input, textarea').forEach((b) => (b.disabled = false));
+    syncPromptButtons(card);
+    replyNotice(esc(e.message));
+    if (/no longer open/i.test(e.message)) { p.reply.prompts = (p.reply.prompts || []).filter((x) => x.id !== card.dataset.pid); drawPending(); }
+  }
+}
+// AskUserQuestion: one question at a time, like the desktop card.
+function questionAnswer(qEl) {
+  const picks = [];
+  let other = false;
+  qEl.querySelectorAll('.qOpt input:checked').forEach((inp) => { if (inp.dataset.other) other = true; else picks.push(inp.value); });
+  if (other) picks.push(qEl.querySelector('.qOtherText').value.trim() || 'Something else');
+  if (qEl.dataset.skipped === '1') return '[No preference]';
+  if (!picks.length) return null;
+  return qEl.dataset.multi === '1' ? picks : picks[0];
+}
+function showQuestion(card, at) {
+  const qs = card.querySelectorAll('.decQ');
+  at = Math.max(0, Math.min(qs.length - 1, at));
+  card.dataset.at = at;
+  qs.forEach((q, k) => q.classList.toggle('hidden', k !== at));
+  keepCardInView();
+  const pos = card.querySelector('.qPos'); if (pos) pos.textContent = `${at + 1} of ${qs.length}`;
+  syncPromptButtons(card);
+}
+function syncPromptButtons(card) {
+  if (card.dataset.kind === 'question') {
+    const qs = card.querySelectorAll('.decQ'), at = Number(card.dataset.at || 0), cur = qs[at];
+    const next = card.querySelector('[data-act="next"]');
+    const last = at === qs.length - 1;
+    next.textContent = last ? 'Submit' : 'Next';
+    const blank = [...qs].findIndex((q) => questionAnswer(q) == null);
+    const ok = cur && questionAnswer(cur) != null && (!last || blank < 0);
+    next.disabled = !ok || card.classList.contains('sending');
+    next.title = ok ? 'Ctrl+Enter' : last && blank >= 0 && blank !== at ? `Question ${blank + 1} is unanswered` : 'Choose an option or skip this question';
+    const prev = card.querySelector('[data-act="prev"]'), fwd = card.querySelector('[data-act="next-page"]');
+    if (prev) prev.disabled = at === 0;
+    if (fwd) fwd.disabled = last;
+  }
+  const note = card.querySelector('.promptNote:not(.hidden) .promptMsg');
+  const send = card.querySelector('[data-act="deny-note"], [data-act="revise"]');
+  if (send) send.disabled = !note || !note.value.trim() || card.classList.contains('sending');
+}
+function submitQuestions(card) {
+  const answers = {};
+  for (const qEl of card.querySelectorAll('.decQ')) {
+    const a = questionAnswer(qEl);
+    if (a == null) return showQuestion(card, Number(qEl.dataset.q));
+    answers[qEl.dataset.text] = a;
+  }
+  answerPrompt(card, { answers });
+}
+function questionNext(card) {
+  const qs = card.querySelectorAll('.decQ'), at = Number(card.dataset.at || 0);
+  if (questionAnswer(qs[at]) == null) return;
+  if (at < qs.length - 1) showQuestion(card, at + 1); else submitQuestions(card);
+}
+function openNote(card, show) {
+  card.querySelector('.promptNote')?.classList.toggle('hidden', !show);
+  card.querySelector('.promptFoot.main')?.classList.toggle('hidden', show);
+  if (show) card.querySelector('.promptNote .promptMsg')?.focus();
+  syncPromptButtons(card);
+  keepCardInView();
+}
+const keepCardInView = () => { const t = $('#transcript'); t.scrollTop = t.scrollHeight; };
+function promptAct(card, act) {
+  const note = card.querySelector('.promptNote .promptMsg')?.value.trim() || '';
+  if (act === 'allow' || act === 'always') answerPrompt(card, { allow: true, always: act === 'always' });
+  else if (act === 'deny') answerPrompt(card, { allow: false });
+  else if (act === 'note' || act === 'revise-open') openNote(card, true);
+  else if (act === 'back') openNote(card, false);
+  else if ((act === 'deny-note' || act === 'revise') && note) answerPrompt(card, { allow: false, message: note });
+  else if (act === 'reject') answerPrompt(card, { allow: false });
+  else if (act === 'accept') answerPrompt(card, { allow: true, mode: 'acceptEdits' });
+  else if (act === 'accept-default') answerPrompt(card, { allow: true, mode: 'default' });
+  else if (act === 'accept-auto') answerPrompt(card, { allow: true, mode: 'auto' });
+  else if (act === 'accept-bypass') answerPrompt(card, { allow: true, mode: 'bypassPermissions' });
+  else if (act === 'allow-auto') answerPrompt(card, { allow: true, mode: 'auto' });
+  else if (act === 'menu') card.querySelector('.promptMenu')?.classList.toggle('hidden');
+  else if (act === 'prev') showQuestion(card, Number(card.dataset.at) - 1);
+  else if (act === 'next-page') showQuestion(card, Number(card.dataset.at) + 1);
+  else if (act === 'next') questionNext(card);
+  else if (act === 'skip') {
+    const qEl = card.querySelectorAll('.decQ')[Number(card.dataset.at || 0)];
+    qEl.dataset.skipped = '1';
+    qEl.querySelectorAll('input:checked').forEach((i) => (i.checked = false));
+    questionNext(card);
+  }
+}
+$('#transcript').addEventListener('click', (ev) => {
+  const card = ev.target.closest('.promptCard');
+  if (!card || card.classList.contains('sending')) return;
+  const b = ev.target.closest('button[data-act]');
+  if (b && !b.disabled) promptAct(card, b.dataset.act);
+});
+$('#transcript').addEventListener('change', (ev) => {
+  const card = ev.target.closest('.promptCard');
+  if (!card || !ev.target.matches('.qOpt input')) return;
+  const qEl = ev.target.closest('.decQ');
+  delete qEl.dataset.skipped;
+  const other = qEl.querySelector('.qOpt input[data-other]');
+  qEl.querySelector('.qOtherText').classList.toggle('hidden', !other.checked);
+  if (ev.target === other && other.checked) qEl.querySelector('.qOtherText').focus();
+  syncPromptButtons(card);
+  keepCardInView();
+});
+$('#transcript').addEventListener('input', (ev) => {
+  const card = ev.target.closest('.promptCard');
+  if (!card) return;
+  if (ev.target.matches('textarea')) { ev.target.style.height = 'auto'; ev.target.style.height = Math.min(ev.target.scrollHeight, 96) + 'px'; }
+  syncPromptButtons(card);
+});
+// Shortcuts while a card is open: Ctrl+Enter allows / accepts / goes on, Ctrl+Shift+Enter always allows, Esc denies (or opens Revise for a plan).
+document.addEventListener('keydown', (ev) => {
+  const card = $('#promptDock .promptCard');
+  if (!card || card.classList.contains('sending')) return;
+  const inCard = card.contains(document.activeElement);
+  if (!inCard && document.activeElement && document.activeElement !== document.body && document.activeElement.matches('input, textarea, select, [contenteditable]')) return;
+  const noteOpen = !!card.querySelector('.promptNote:not(.hidden)');
+  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+    ev.preventDefault();
+    const kind = card.dataset.kind;
+    if (noteOpen) promptAct(card, kind === 'plan' ? 'revise' : 'deny-note');
+    else if (kind === 'permission') { if (!ev.shiftKey) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); }
+    else if (kind === 'plan') promptAct(card, 'accept');
+    else if (!card.querySelector('[data-act="next"]').disabled) promptAct(card, 'next');
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault();
+    if (noteOpen) openNote(card, false);
+    else if (card.dataset.kind === 'permission') promptAct(card, 'deny');
+    else if (card.dataset.kind === 'plan') promptAct(card, 'revise-open');
+  }
+});
+// Accepting a plan switches the chat's mode (as in the desktop app): the next message uses it too.
+function modeChanged(reply, mode) {
+  if (state.pending?.reply !== reply || state.chat?.session_id !== state.pending.sessionId) return;
+  if (!PERM_LABEL[mode] || mode === 'default' || $('#replyPerm').value === mode) return;
+  $('#replyPerm').value = mode;
+  $('#replyPerm').dispatchEvent(new Event('change'));
 }
 
 // ---------------- attachments ----------------

@@ -375,6 +375,42 @@ details.tool.err summary { color: var(--err); }
 .decActs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .decActs button { border-radius: 999px; padding: 6px 16px; }
 .decNote { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+/* a running reply waiting for your OK (desktop-style approval cards) */
+.promptCard { max-width: 640px; }
+.promptTitle { font-size: 14px; margin-bottom: 4px; }
+.promptTitle b { font-weight: 600; }
+code.meta { font-size: 12.5px; background: var(--panel2); border-radius: 6px; padding: 1px 6px; }
+.promptLede { font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+.promptPath { font: 12px var(--mono); color: var(--muted); margin: 4px 0; word-break: break-all; }
+.promptCmd { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border-radius: 8px; font: 12px/1.45 var(--mono); max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.promptPlan { max-height: 420px; overflow: auto; padding: 2px 4px; }
+.promptFoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.promptFoot button { border-radius: 999px; padding: 6px 14px; }
+.promptFoot .split { position: relative; display: inline-flex; }
+.promptFoot .split > button:first-child { border-radius: 999px 0 0 999px; }
+.promptFoot .split > .caret { border-radius: 0 999px 999px 0; padding: 6px 9px; margin-left: 1px; }
+.promptMenu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 5; display: flex; flex-direction: column; min-width: 240px; background: var(--raise); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 4px; }
+.promptMenu button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border: 0; background: none; border-radius: 8px; padding: 7px 10px; }
+.promptMenu button:hover { background: var(--panel2); }
+.promptMenu .desc { font-size: 11.5px; color: var(--muted); }
+.promptMenu.hidden { display: none; }
+.promptNote .noteHead { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.promptMsg, .qOtherText { width: 100%; margin-top: 8px; border-radius: 10px; resize: none; overflow: hidden; min-height: 36px; background: var(--panel2); border: 1px solid var(--border); padding: 7px 10px; outline: none; }
+.qPager { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.iconBtn { border: 0; background: none; padding: 2px 8px; font-size: 16px; line-height: 1; border-radius: 6px; }
+.iconBtn:disabled { opacity: .35; }
+.qOpts { display: flex; flex-direction: column; gap: 2px; }
+.qOpt { display: flex; gap: 10px; align-items: flex-start; padding: 7px 8px; border-radius: 10px; cursor: pointer; }
+.qOpt:hover { background: var(--panel2); }
+.qOpt input { margin-top: 3px; accent-color: var(--accent); }
+.qText { display: flex; flex-direction: column; }
+.qText .lbl { font-weight: 600; }
+.qText .desc { font-size: 12.5px; color: var(--muted); max-height: 240px; overflow: auto; }
+.promptCard .hidden { display: none; }
+.promptCard.sending { opacity: .6; }
+.decCard input[type=text] { background: var(--panel2); border: 1px solid var(--border); padding: 7px 10px; outline: none; }
+.decCard input[type=text]:focus { border-color: var(--accent); }
+.promptCard.sending { opacity: .6; }
 
 /* attachments */
 .attachBtn { width: 34px; height: 34px; min-height: 34px; padding: 0; border-radius: 50%; background: transparent; border: 0; color: var(--muted); flex-shrink: 0; align-self: flex-end; }

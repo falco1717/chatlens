@@ -9,8 +9,9 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ChatIndex, renderForModel, deadBranches } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
-import { runOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
+import { runOnPc, answerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
+import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -810,6 +811,27 @@ async function handle(req, res) {
     return json(res, 200, { ok: true });
   }
   if (p === '/api/ask' && req.method === 'POST') return ask(req, res);
+  // Your answer to a card in a running reply: a permission, Claude's questions, or a plan.
+  if (p === '/api/prompt-answer' && req.method === 'POST') {
+    const body = await readBody(req);
+    const t = turns.get(String(body.conversation_id || ''));
+    const q = t?.prompts?.get(String(body.id || ''));
+    if (!t || t.done || !q) return json(res, 410, { error: 'This request is no longer open (it was answered, timed out, or the reply ended).' });
+    const d = body.decision || {};
+    const decision = { allow: d.allow === true, message: typeof d.message === 'string' ? d.message.slice(0, 4000) : undefined,
+      mode: ['acceptEdits', 'default', 'auto', 'bypassPermissions'].includes(d.mode) ? d.mode : undefined, answers: d.answers && typeof d.answers === 'object' ? d.answers : undefined };
+    decision.always = d.always === true && decision.allow && q.kind === 'permission' && !!q.suggestions?.length;
+    if (decision.always && t.conv) {
+      // "Always allow": Claude Code saves its rule where the rule says; one it keeps only for
+      // this session, ChatLens remembers for the chat and passes to later replies.
+      const c = t.conv, add = sessionRules(q.suggestions).filter((r) => !(c.allowRules ||= []).includes(r));
+      if (add.length) { c.allowRules.push(...add); save(); }
+    }
+    if (!(await answerOnPc(t.job, q.id, decision))) return json(res, 410, { error: 'This request is no longer open.' });
+    t.prompts.delete(q.id);
+    pushEvent(t, 'prompt_closed', { id: q.id, reason: 'answered', allow: decision.allow || !!decision.answers, always: decision.always || undefined });
+    return json(res, 200, { ok: true });
+  }
 
   return json(res, 404, { error: 'unknown endpoint' });
 }
@@ -920,11 +942,19 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         record(event, data);
       }, c.sessionId);
       let relay = null;
-      const { code, stderr, relayed } = await runOnPc(
-        { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
+      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
-          restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined },
-        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+          restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined };
+      Object.assign(t, { job, conv: c, prompts: new Map() });
+      // Cards for things that need your OK (kept here, so a page that comes back gets them again).
+      const onPrompt = (o) => {
+        const { type, ...q } = o;
+        if (type === 'chatlens_permission_closed') { if (t.prompts.delete(q.id)) emit('prompt_closed', q); return; }
+        t.prompts.set(q.id, q);
+        record('prompt', q);
+      };
+      const { code, stderr, relayed } = await runOnPc(job,
+        { onLine: (o) => { if (o.type === 'chatlens_permission_request' || o.type === 'chatlens_permission_closed') onPrompt(o); else if (o.type === 'system' && o.subtype === 'status' && o.permissionMode) record('mode', { mode: o.permissionMode }); else if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.
@@ -972,6 +1002,8 @@ async function startAsk(c, body, files, prompt, now, viewer) {
     }
   } finally {
     clearInterval(autosave);
+    for (const id of t.prompts?.keys() || []) emit('prompt_closed', { id, reason: 'ended' });
+    t.prompts?.clear();
     c.updated = new Date().toISOString();
     save();
     emit('end', {});
