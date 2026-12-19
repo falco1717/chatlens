@@ -307,7 +307,8 @@ function escHint(text) {
 function editLastMessage() {
   const e = [...(state.chat?.entries || [])].reverse().find((x) => x.role === 'user' && !x.meta && !x.dead && x.uuid);
   if (!e) return;
-  beginRewind(e, 'edit', false);
+  if (e.precompact) beginFork(e, 'precompact'); // from before a compaction: becomes a new chat
+  else beginRewind(e, 'edit', false);
   document.getElementById('e' + e.i)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 // A card answering Claude (permission, question, plan) has its own Esc.

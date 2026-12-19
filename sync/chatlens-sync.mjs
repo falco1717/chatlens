@@ -23,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo } from '../lib/pcjobs.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork } from '../lib/pcjobs.mjs';
 import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly } from '../lib/prompts.mjs';
 import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
 
@@ -241,7 +241,9 @@ const IMG_MAX = 3.75 * 1024 * 1024; // the API's 5 MB limit, after base64
 const isImage = (f) => IMG_TYPES.test(f.type || '') && f.size <= IMG_MAX;
 function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode, fast, allowRules }, extraDirs = [], streamIn = false) {
   // fork: an edited message. Continue the original chat from just before it, as this new session.
-  const start = newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
+  // fork.copy: from before a compaction, the new chat's transcript was written first (seedFork); resume it.
+  const start = newSession && fork?.copy ? ['--resume', sessionId]
+    : newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
     : newSession ? ['--session-id', sessionId]
     // edit / rewind / retry: continue this same chat from an earlier point
     : resumeAt ? ['--resume', sessionId, '--resume-session-at', resumeAt] : ['--resume', sessionId];
@@ -433,6 +435,10 @@ async function runJob(ch, job) {
       const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
       log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
       await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
+    }
+    if (job.newSession && job.fork?.copy) {
+      const r = await seedFork({ from: job.fork.from, at: job.fork.at, sessionId: job.sessionId });
+      if (!r.ok) return fail(`Could not copy the history for the new chat: ${r.detail}`);
     }
     // Your message and your answers to cards go in on stdin, which stays open after the reply while background work runs.
     const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', [...cliArgs(job, extraDirs, true), '--replay-user-messages', ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
