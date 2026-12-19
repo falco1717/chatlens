@@ -449,9 +449,6 @@ async function runJob(ch, job) {
     cli = new LiveCli({ sessionId: job.sessionId, proc, key, model: job.model, dirs: extraDirs, log: (t) => log(t) });
   }
   log('job', job.id, reused ? 'continuing in the running process of session' : job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
-  // Anything that needs your OK (a tool, a question, a plan) goes to ChatLens as a card; the answer
-  // comes back with the jobs poll and is written to Claude Code's stdin.
-  const asks = askingAllowed(job) ? promptSession(job, { emit: send, write: (t) => cli.write(t) }) : null;
   // Forward output in small batches of whole lines.
   let pending = '', timer = null;
   const flush = () => {
@@ -460,6 +457,10 @@ async function runJob(ch, job) {
     const chunk = pending; pending = '';
     post(Buffer.from(chunk));
   };
+  // Anything that needs your OK (a tool, a question, a plan) goes to ChatLens as a card; the answer
+  // comes back with the jobs poll and is written to Claude Code's stdin.
+  // (output still in the batch goes first, so a card comes after the text before it)
+  const asks = askingAllowed(job) ? promptSession(job, { emit: (o) => { clearTimeout(timer); flush(); return send(o); }, write: (t) => cli.write(t) }) : null;
   jobsRunning.set(job.id, { kill: () => cli.interrupt() });
   const finish = (code, stderr) => {
     clearTimeout(timer); flush();
