@@ -272,7 +272,10 @@ function setComposerHint(text) { const h = $('#histHint'); h.textContent = text 
 function busyHint() {
   if (promptHist) return;
   const has = !!$('#reply').value.trim();
-  setComposerHint(!replyBusy() ? '' : has ? 'Enter to send, Ctrl+Enter to queue for later' : queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop');
+  // With a card open, Esc and Ctrl+Enter from the empty box answer the card (they don't stop Claude).
+  const kind = $('#promptDock .promptCard')?.dataset.kind;
+  const cardHint = kind === 'permission' ? 'Esc to deny, Ctrl+Enter to allow' : kind === 'plan' ? 'Esc to revise the plan, Ctrl+Enter to accept' : kind ? 'Ctrl+Enter to answer' : '';
+  setComposerHint(!replyBusy() ? '' : has ? 'Enter to send, Ctrl+Enter to queue for later' : cardHint || (queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop'));
 }
 $('#reply').addEventListener('input', () => { promptHist = null; busyHint(); });
 
