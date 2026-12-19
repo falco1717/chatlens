@@ -677,3 +677,103 @@ a.kv.link:hover { background: var(--panel2); }
 .cmdCard .memEdit { width: 100%; min-height: 220px; margin-top: 6px; font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
 .cmdCard .memBtns { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
 .cmdCard .memMsg { color: var(--muted); font-size: 12.5px; }
+
+/* ---- transcript like the desktop app's Code tab (views, thinking, turn box, working line, status rows) ---- */
+body { --measure: 760px; }
+body[data-twidth="narrow"] { --measure: 640px; }
+body[data-twidth="wide"] { --measure: 1000px; }
+.entry, .actSum, .turnEnd, .partDivider, .replyHead, .notice, .files, #viewer .composer .composerBox, .cbMeta, #editBar, #deskRefresh, .suggestChip, .slashMenu, .tMark, .turnBox .tbCard { max-width: var(--measure); }
+.toolbar select.ghost#viewMode { border: 1px solid var(--border); min-height: 30px; padding: 3px 8px; }
+.viewAnnounce { position: absolute; top: 70px; left: 50%; transform: translateX(-50%); z-index: 8; background: var(--raise); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 999px; padding: 5px 14px; font-size: 13px; pointer-events: none; }
+/* thinking: only in the Thinking and Verbose views */
+.think { display: none; margin: 0 0 6px; font-size: 13.5px; color: var(--muted); }
+body[data-tview="thinking"] .think, body[data-tview="verbose"] .think { display: block; }
+.think summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.think summary::-webkit-details-marker { display: none; }
+.think summary:hover { color: var(--text); }
+.think summary svg { width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .15s; }
+.think[open] summary svg { transform: none; }
+.thinkBody { margin: 6px 0 4px; padding-left: 12px; border-left: 2px solid var(--border); font-size: 13.5px; color: var(--muted); max-height: 420px; overflow: auto; }
+.thinkBody p { margin: 4px 0; }
+/* Focus view: the words between steps fold into the turn's one activity line */
+.entry.act.focusMid { font-size: inherit; margin-bottom: 20px; }
+.actSum.live span { color: var(--text); }
+.actSum.live span::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 8px; border-radius: 50%; border: 2px solid var(--muted); border-top-color: transparent; animation: spin .8s linear infinite; }
+/* status rows: compaction, stops, offers */
+.statusRow { font-size: 14px; color: var(--muted); }
+details.statusRow summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+details.statusRow summary::-webkit-details-marker { display: none; }
+details.statusRow summary:hover { color: var(--text); }
+details.statusRow summary svg { width: 14px; height: 14px; transform: rotate(-90deg); transition: transform .15s; }
+details.statusRow[open] summary svg { transform: none; }
+details.statusRow .body { margin-top: 8px; font-size: 13px; border-left: 2px solid var(--border); padding-left: 12px; max-height: 360px; overflow: auto; }
+.entry.statusEntry { margin-bottom: 16px; }
+.entry.stopNote .who { display: none; }
+/* turn errors */
+.turnErr { border: 1px solid color-mix(in srgb, var(--err) 40%, var(--border)); background: color-mix(in srgb, var(--err) 6%, var(--panel)); border-radius: 12px; padding: 10px 14px; font-size: 13.5px; }
+.teTitle { font-weight: 600; color: var(--err); }
+.teDetail { margin-top: 2px; }
+.teRaw { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.teRaw summary { cursor: pointer; }
+.teRaw pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; font-family: var(--mono); }
+/* side-session cards */
+.sessCard { display: flex; flex-direction: column; margin: 8px 0; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--border); background: var(--panel); overflow: hidden; text-decoration: none; color: inherit; }
+.sessCard.started { flex-direction: row; align-items: center; width: fit-content; min-width: min(100%, 440px); max-width: max(75%, min(100%, 440px)); padding: 10px 14px; }
+a.sessCard:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+.sessCard.sugg { max-width: 480px; }
+.scHead { background: var(--panel2); padding: 8px 14px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.scBody { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 4px; }
+.scMain { display: flex; flex-direction: column; min-width: 0; }
+.scTitle { font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scSub { font-size: 12.5px; color: var(--muted); }
+.scPrompt { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* fork markers and the working line */
+.tMark { margin: 0 auto 16px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.tMark.forkMark::before, .tMark.forkMark::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
+.tMark a { color: var(--muted); }
+.tMark a:hover { color: var(--text); }
+.tMark.liveWorking { display: block; }
+.workingLine { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.wlSpin { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite; flex-shrink: 0; }
+.focusLine { font-size: 14px; color: var(--text); margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* "New messages" pill */
+.newPill { position: absolute; left: 50%; transform: translateX(-50%); bottom: 110px; z-index: 6; border-radius: 999px; background: var(--raise); box-shadow: var(--shadow); font-size: 13px; min-height: 30px; padding: 4px 14px; }
+.newPill:active { transform: translateX(-50%) scale(.97); }
+/* "(edited)" under a message of yours */
+.editedMark { text-align: right; font-size: 12px; color: var(--muted); margin: 2px 6px 0; }
+/* the turn box between the transcript and the reply box */
+.turnBox { padding: 6px 14px 0; background: var(--bg); flex-shrink: 0; max-height: 42vh; overflow: auto; }
+body.new-chat .turnBox { display: none; }
+.tbCard { margin: 0 auto; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--border); background: var(--panel); animation: tbIn .18s ease-out; }
+@keyframes tbIn { from { opacity: 0; transform: translateY(4px); } }
+.tbPlan { padding: 12px 14px 14px; font-size: 14px; }
+.tbPlan ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tbStep { display: grid; grid-template-columns: 16px 1fr; column-gap: 10px; align-items: start; }
+.tbStep i { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--muted); margin-top: 3px; box-sizing: border-box; }
+.tbStep.in_progress { font-weight: 500; }
+.tbStep.in_progress i { border: 2px solid var(--accent); border-top-color: transparent; animation: spin 1.6s linear infinite; }
+.tbStep.completed { color: var(--muted); }
+.tbStep.completed i { border: 0; background: var(--muted); box-shadow: inset 0 0 0 3px var(--panel); }
+.tbSub { grid-column: 2; font-size: 12.5px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+.tbStale { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+.tbFold { all: unset; cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 2px 0 6px 26px; display: block; }
+.tbFold:hover { color: var(--text); }
+.tbPlan ol + .tbFold { padding: 6px 0 0 26px; }
+.tbNext { position: relative; padding: 12px 44px 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.tbX { position: absolute; top: 8px; right: 8px; }
+.tbRecap { margin: 0; color: var(--muted); font-size: 14px; user-select: text; }
+.tbAsk { margin: 0; color: var(--text); font-size: 14.5px; }
+.tbChips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.tbChip { border-radius: 999px; padding: 5px 14px; min-height: 30px; font-size: 13.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+/* right-click menu on your messages */
+.ctxMenu { position: fixed; z-index: 80; min-width: 230px; max-width: 300px; background: var(--raise); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; }
+.ctxMenu button { all: unset; box-sizing: border-box; cursor: pointer; padding: 6px 10px; border-radius: 6px; font-size: 13.5px; display: flex; flex-direction: column; }
+.ctxMenu button small { color: var(--muted); font-size: 12px; }
+.ctxMenu button:hover:not([disabled]) { background: var(--panel2); }
+.ctxMenu button[disabled] { opacity: .45; cursor: default; }
+.ctxMenu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; width: auto; }
+.setRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 0; font-size: 13.5px; }
+@media (max-width: 759px) {
+  .turnBox { padding: 4px 10px 0; max-height: 36vh; }
+  .tbNext { padding: 10px 40px 12px 14px; }
+}

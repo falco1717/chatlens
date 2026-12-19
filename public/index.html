@@ -103,12 +103,19 @@
             <span id="findCount" class="muted"></span>
           </label>
           <select id="subagent" aria-label="Subagent"></select>
-          <label class="pill"><input type="checkbox" id="showTools"> expand tools</label>
-          <label class="pill"><input type="checkbox" id="showMeta"> system</label>
+          <select id="viewMode" class="ghost" aria-label="Transcript view" title="Transcript view (Ctrl+O)">
+            <option value="normal">Normal</option>
+            <option value="focus">Focus</option>
+            <option value="thinking">Thinking</option>
+            <option value="verbose">Verbose</option>
+          </select>
         </div>
       </header>
       <div id="transcript"></div>
       <button id="jumpEnd" class="fab hidden" aria-label="Jump to latest"><svg><use href="#i-down"/></svg></button>
+      <button type="button" id="newPill" class="newPill hidden">New messages</button>
+      <div id="viewAnnounce" class="viewAnnounce hidden" role="status" aria-live="polite"></div>
+      <div id="turnBox" class="turnBox hidden" data-turn-box></div>
       <form id="replyBar" class="composer hidden" autocomplete="off">
         <div id="cmdCard" class="notice cmdCard closable hidden"></div>
         <div id="replyNotice" class="notice hidden"></div>
@@ -233,6 +240,17 @@
           <label class="pill"><input type="checkbox" id="addToDesktop"> Add chats started here (New chat) to the desktop app</label>
           <p class="muted small">After a new chat's first reply, the desktop app imports it into its sidebar and opens on it.</p>
           <div id="refreshDesktopStatus" class="muted small"></div>
+        </section>
+        <section>
+          <h4>Transcript</h4>
+          <label class="pill"><input type="checkbox" id="setNextSteps"> Summary and next steps</label>
+          <p class="muted small">Show Claude's short summary and suggested next steps after Claude finishes.</p>
+          <label class="setRow"><span>Default transcript view</span><select id="setView">
+            <option value="normal">Normal</option><option value="focus">Focus</option><option value="thinking">Thinking</option><option value="verbose">Verbose</option>
+          </select></label>
+          <label class="setRow"><span>Transcript width</span><select id="setWidth">
+            <option value="narrow">Narrow</option><option value="medium">Medium</option><option value="wide">Wide</option>
+          </select></label>
         </section>
         <section id="pcsSection" class="hidden">
           <h4>PCs</h4>
