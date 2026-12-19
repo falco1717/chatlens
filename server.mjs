@@ -63,10 +63,16 @@ function noteUsage(info) {
   const w = info?.unifiedWindows;
   if (!w || (!w.five_hour && !w.seven_day)) return;
   const pick = (x) => (x ? { utilization: Number(x.utilization) || 0, resetsAt: Number(x.resetsAt) || null, status: x.status || null } : null);
-  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), extra: usage?.extra || [], status: info.status || null, at: new Date().toISOString() };
+  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), extra: usage?.extra || [], status: info.status || null, fast: usage?.fast, at: new Date().toISOString() };
   fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
 }
 onRateLimit(noteUsage);
+// Whether Fast mode can run on the PC's Claude login, from the last run that asked for it.
+function noteFast(o) {
+  if (!o?.fast_mode_state) return;
+  usage = { ...(usage || {}), fast: { state: o.fast_mode_state, reason: o.fast_mode_disabled_reason || null, at: new Date().toISOString() } };
+  fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
+}
 // Live numbers straight from Claude Code's /usage on the PC (what the desktop app shows).
 function parseUsageText(text) {
   const row = (re) => { const m = re.exec(text); return m ? { utilization: Number(m[1]) / 100, resetsLabel: m[2].trim() } : null; };
@@ -90,7 +96,7 @@ function refreshLiveUsage() {
   usageFetch = pcJob({ kind: 'usage', pcId: 'default' })
     .then((got) => {
       const u = got?.ok && parseUsageText(got.text || '');
-      if (u) { usage = { ...u, plan: got.plan || null }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
+      if (u) { usage = { ...u, plan: got.plan || null, fast: got.fast ? { ...got.fast, at: new Date().toISOString() } : usage?.fast }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
     }, () => {})
     .finally(() => { usageFetch = null; });
 }
@@ -334,6 +340,26 @@ function noteCommands(init) {
   fs.writeFile(COMMANDS_FILE, JSON.stringify(commands), () => {});
 }
 
+// A running chat as the page sees it: busy / idle / waiting (Claude Code shows a prompt and
+// says what for, e.g. "approve Bash: npm test"), and a question Claude asked that has no answer yet.
+function liveInfo(l) {
+  const s = l.status === 'idle' ? null : index.get(l.sessionId);
+  return { status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop', waiting_for: l.status === 'waiting' ? l.waitingFor || null : undefined, asking: (s && openQuestion(s)) || undefined };
+}
+function openQuestion(s) {
+  const answered = new Set();
+  for (let k = s.messages.length - 1, n = 0; k >= 0 && n < 60; k--, n++) {
+    const m = s.messages[k];
+    if (m.role === 'tool') answered.add(m.toolUseId);
+    else if (m.role === 'user' && !m.meta) return null; // you've written since
+    else if (m.role === 'assistant') {
+      const t = (m.tools || []).find((x) => x.name === 'AskUserQuestion' && !answered.has(x.id));
+      if (t) return { id: t.id, text: String(t.full?.questions?.[0]?.question || '').slice(0, 300) };
+    }
+  }
+  return null;
+}
+
 // ---------- routes ----------
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -387,7 +413,7 @@ async function handle(req, res) {
       if (started.has(x.session_id)) x.started_here = true;
       if (pcs) x.pc_name = pcNameOf(x.pc);
       const l = liveBy.get(x.session_id);
-      if (l) x.live = { status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop' };
+      if (l) x.live = liveInfo(l);
     });
     r.live_at = live.at; r.live_stale = live.stale;
     return json(res, 200, r);
@@ -461,7 +487,7 @@ async function handle(req, res) {
       session_id: s.id, title: s.title, project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
       // ChatLens's own choice for this chat; model and effort start from the desktop app's, permissions never do.
-      settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions' },
+      settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions', fast: chatPrefs[s.id]?.fast === true },
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
@@ -474,6 +500,7 @@ async function handle(req, res) {
     if (typeof b.model === 'string' && /^[\w.\-[\]]{1,80}$/.test(b.model)) cur.model = b.model;
     if (EFFORTS.test(b.effort || '')) cur.effort = b.effort;
     if (PERMS.test(b.perm || '')) cur.perm = b.perm;
+    if (typeof b.fast === 'boolean') cur.fast = b.fast;
     chatPrefs[m[1]] = cur;
     savePrefs();
     return json(res, 200, cur);
@@ -524,7 +551,29 @@ async function handle(req, res) {
     return attach(req, res, t, Math.max(0, Number(url.searchParams.get('from')) || 0));
   }
   // Claude sessions running on the PC right now.
-  if (p === '/api/live') return json(res, 200, await liveSessions());
+  if (p === '/api/live') {
+    const live = await liveSessions();
+    if (url.searchParams.has('brief')) {
+      // What the page needs to notice replies finishing and Claude waiting for you (polled while the tab is hidden).
+      await index.ensureFresh();
+      return json(res, 200, { at: live.at, stale: live.stale, sessions: live.sessions.map((l) => ({ session_id: l.sessionId, ...liveInfo(l) })) });
+    }
+    return json(res, 200, live);
+  }
+  // @-mentions: files and folders in a chat's folder, listed on its PC. A new chat passes its folder and PC.
+  if (p === '/api/files') {
+    const sid = url.searchParams.get('session');
+    if (sid && !index.get(sid)) await index.ensureFresh();
+    const s = sid ? index.get(sid) : null;
+    if (sid && !s) return json(res, 404, { error: 'chat not found' });
+    const cwd = s ? s.cwd : String(url.searchParams.get('cwd') || '');
+    if (!cwd || !/^([A-Za-z]:[\\/]|\/)/.test(cwd) || cwd.length > 400) return json(res, 400, { error: 'This chat has no folder.' });
+    const pcId = s ? (s.pc || 'default') : (pcs && url.searchParams.get('pc')) || 'default';
+    try {
+      const r = await pcJob({ kind: 'list-files', cwd, query: String(url.searchParams.get('q') || '').slice(0, 200), limit: 30, pcId });
+      return json(res, r.ok ? 200 : 409, r.ok ? { files: r.files || [], total: r.total } : { error: r.detail });
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
+  }
   // New entries of one chat since index `from` (the viewer polls this to follow a live chat).
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/tail$/))) {
     await index.refreshSession(m[1]);
@@ -791,8 +840,8 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       const { code, stderr, relayed } = await runOnPc(
         { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
-          restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined },
-        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') noteCommands(o); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+          restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined },
+        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.

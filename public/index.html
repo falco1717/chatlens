@@ -34,6 +34,7 @@
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20.5 11.5 12.6 19.4a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="18" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 8.2v7.6M18 15.8V9a3 3 0 0 0-3-3h-4m2-2.5L10.5 6 13 8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
     <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3 4 7v10l8 4 8-4V7z M4 7l8 4 8-4M12 11v10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M14.5 4.5v15" stroke="currentColor" stroke-width="2"/></symbol>
@@ -130,6 +131,7 @@
           <label class="asMe hidden" id="asMeWrap" title="On: counts as your own message, so approvals work; the desktop window shows it after it reloads. Off: relayed into the open window live, but it can't approve anything."><input type="checkbox" id="asMe"> Send as me</label>
           <span class="fill"></span>
           <select id="replyModel" class="ghost" aria-label="Model"></select>
+          <button type="button" id="replyFast" class="ghost fastBtn" aria-pressed="false" aria-label="Fast mode" aria-keyshortcuts="Control+Alt+F"><svg><use href="#i-bolt"/></svg>Fast</button>
           <select id="replyEffort" class="ghost" aria-label="Effort">
             <option value="low">Low</option>
             <option value="medium">Medium</option>
@@ -233,6 +235,20 @@
           <label class="pill"><input type="checkbox" id="addToDesktop"> Add chats started here (New chat) to the desktop app</label>
           <p class="muted small">After a new chat's first reply, the desktop app imports it into its sidebar and opens on it.</p>
           <div id="refreshDesktopStatus" class="muted small"></div>
+        </section>
+        <section id="notifySection">
+          <h4>Notifications</h4>
+          <label class="pill"><input type="checkbox" id="notifyBanners"> Show notifications in this browser</label>
+          <div id="notifyPermMsg" class="muted small"></div>
+          <label class="setRow"><span><b>Permission requests</b><small>Claude needs your approval to use a tool.</small></span>
+            <select data-notify="permission"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
+          <label class="setRow"><span><b>Questions</b><small>Claude is asking you to choose between options.</small></span>
+            <select data-notify="question"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
+          <label class="setRow"><span><b>Task complete</b><small>When Claude finishes or is waiting for your input.</small></span>
+            <select data-notify="idle"><option value="off">Off</option><option value="banner">Banners</option></select></label>
+          <label class="setRow"><span><b>Notification sound</b><small>Plays when a notification appears.</small></span>
+            <select id="notifySound"><option value="system">System sound</option><option value="none">None</option></select></label>
+          <p class="muted small">For chats you aren't looking at, including ones running in the desktop app. The badge is a count in this tab's title, like "(2) ChatLens", until you open those chats. Banners need the switch above and keep this page open in a tab; clicking one opens the chat.</p>
         </section>
         <section id="pcsSection" class="hidden">
           <h4>PCs</h4>
