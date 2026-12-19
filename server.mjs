@@ -9,7 +9,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ChatIndex, renderForModel, deadBranches, editedPrompts } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
-import { runOnPc, answerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
+import { runOnPc, answerOnPc, steerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
@@ -206,6 +206,8 @@ function refreshDesktop(pcId, why) {
 // a locked phone screen, a reload) and get every event from where they left off.
 const turns = new Map(); // conversation id -> { events, done, subs, abort, doneAt }
 const isRunning = (id) => { const t = turns.get(id); return !!t && !t.done; };
+const starting = new Set(); // conversations whose next queued message is being started
+let turnSeq = 0;
 function pushEvent(t, event, data) {
   const e = { seq: t.events.length, event, data };
   t.events.push(e);
@@ -330,12 +332,14 @@ async function sendImage(res, sid, i, k) {
 // What the desktop app's side panel shows for a chat: environment, background
 // tasks, files it changed, connectors and pull requests.
 const INTERNAL_MCP = /^(ccd_|chats$|visualize$)/;
-function chatDetails(s) {
+function chatDetails(s, live) {
   const d = s.desktop || {};
   const results = new Map();
   for (const m of s.messages) if (m.role === 'tool') results.set(m.toolUseId, m);
   const bg = [], files = new Map(), used = new Set();
   const recent = Date.now() - Date.parse(s.updated || 0) < 6 * 3600e3;
+  // ChatLens's own process for the chat says exactly what still runs; with no process at all, nothing does.
+  const liveBg = live === null ? [] : live?.bg || null;
   for (const m of s.messages) {
     if (m.role !== 'assistant') continue;
     m.tools.forEach((t, k) => {
@@ -344,7 +348,7 @@ function chatDetails(s) {
       if (t.bg) {
         const r = results.get(t.id);
         bg.push({ id: t.id, kind: /^(Agent|Task)$/.test(t.name) ? 'agent' : 'command', label: t.desc || t.name, ts: m.ts, i: m.i,
-          status: s.bgDone?.[t.id] || (r?.isError ? 'failed' : recent ? 'running' : 'ended') });
+          status: s.bgDone?.[t.id] || (r?.isError ? 'failed' : liveBg ? (liveBg.includes(t.id) ? 'running' : 'ended') : recent ? 'running' : 'ended') });
       }
       if (t.stat && !/[\\/]\.claude[\\/]/.test(t.stat.file)) {
         const f = files.get(t.stat.file) || { file: t.stat.file, add: 0, del: 0, refs: [], ts: null };
@@ -667,7 +671,8 @@ async function handle(req, res) {
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/details$/))) {
     const s = index.get(m[1]);
     if (!s) return json(res, 404, { error: 'not found' });
-    return json(res, 200, chatDetails(s));
+    const ls = await liveSessions();
+    return json(res, 200, chatDetails(s, ls.stale ? undefined : ls.sessions.find((x) => x.sessionId === s.id) || null));
   }
   // Changes: every file the chat changed; ?file=<key> gives that file's edits with full inputs.
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/changes$/))) {
@@ -706,11 +711,13 @@ async function handle(req, res) {
     save();
     return json(res, 200, { queue: n });
   }
-  // Send now: a -p turn can't take a message mid-reply, so the running reply stops and this one goes in next.
+  // Send now: into the running reply (it keeps going), like the desktop app. When the reply can't
+  // take it, the reply stops and this one goes in next.
   if ((m = p.match(/^\/api\/conversations\/([\w-]+)\/queue\/(\d+)\/now$/)) && req.method === 'POST') {
     const c = conversations.find((x) => x.id === m[1]);
     const i = Number(m[2]);
     if (!c?.queue?.[i]) return json(res, 404, { error: 'not queued' });
+    if (isRunning(c.id) && steerInto(c, c.queue[i].body)) { c.queue.splice(i, 1); save(); return json(res, 200, { ok: true, steered: true }); }
     c.queue.unshift(c.queue.splice(i, 1)[0]);
     save();
     const running = isRunning(c.id);
@@ -721,7 +728,7 @@ async function handle(req, res) {
     const c = conversations.find((x) => x.id === m[1]);
     if (!c) return json(res, 404, { error: 'not found' });
     if (req.method === 'DELETE') { turns.get(c.id)?.abort.abort(); conversations = conversations.filter((x) => x !== c); save(); return json(res, 200, { ok: true }); }
-    return json(res, 200, { ...c, running: isRunning(c.id) });
+    return json(res, 200, { ...c, running: isRunning(c.id), turn: turns.get(c.id)?.n || null });
   }
   // Re-attach to a turn's event stream (after a dropped connection or a reload).
   if ((m = p.match(/^\/api\/stream\/([\w-]+)$/))) {
@@ -920,6 +927,18 @@ async function handle(req, res) {
     return json(res, 200, { ok: true });
   }
   if (p === '/api/ask' && req.method === 'POST') return ask(req, res);
+  // Enter while Claude works: into the running reply if it can take it, otherwise queued for after it.
+  if (p === '/api/steer' && req.method === 'POST') {
+    const body = await readBody(req);
+    const c = conversations.find((x) => x.id === body.conversation_id);
+    if (!c || c.mode !== 'pc') return json(res, 404, { error: 'not found' });
+    if (steerInto(c, body)) return json(res, 200, { steered: true });
+    if (!String(body.prompt || '').trim() && !body.attachments?.length) return json(res, 400, { error: 'empty prompt' });
+    (c.queue ||= []).push({ body, at: new Date().toISOString() });
+    save();
+    if (!isRunning(c.id)) startQueued(c);
+    return json(res, 200, { queued: true, position: c.queue.length });
+  }
   // Your answer to a card in a running reply: a permission, Claude's questions, or a plan.
   if (p === '/api/prompt-answer' && req.method === 'POST') {
     const body = await readBody(req);
@@ -956,12 +975,13 @@ async function ask(req, res) {
     c = { id: crypto.randomUUID(), title: prompt.slice(0, 70), mode: 'lens', sdkSessionId: null, focusId: body.focus_id || null, created: now, updated: now, messages: [] };
     conversations.push(c);
   }
-  if (isRunning(c.id)) {
-    // A reply is still running in this chat: the message waits its turn and goes in
-    // when that reply ends (even if the page is closed by then).
+  if (isRunning(c.id) || starting.has(c.id) || c.queue?.length) {
+    // A reply is still running in this chat (or messages are already waiting): the message
+    // waits its turn behind them and goes in when they are done (even if the page is closed by then).
     if (c.mode !== 'pc') return json(res, 409, { error: 'this conversation is already running' });
     (c.queue ||= []).push({ body, at: now });
     save();
+    if (!isRunning(c.id)) startQueued(c);
     return json(res, 200, { queued: true, position: c.queue.length });
   }
   if (c.mode === 'pc') {
@@ -972,34 +992,62 @@ async function ask(req, res) {
 }
 
 // Is Claude busy in this chat on the PC in a way that must wait? Not when the busy
-// process is what a finished ChatLens reply left behind (a background command):
-// the PC stops that leftover when the next message for the chat arrives.
+// process is ChatLens's own one for the chat (kept for background work, or replying to
+// a task that finished): the next message goes into it, or replaces it.
 function blocksReply(live, c) {
   if (!live || live.status === 'idle' || live.entrypoint === 'claude-desktop') return false;
   const ours = c && c.mode === 'pc' && c.messages?.length && !isRunning(c.id) && live.entrypoint === 'sdk-cli';
   return !ours;
 }
 
-// The next message queued in a chat, once its reply has ended.
-async function startQueued(c, tries = 0) {
-  if (!conversations.includes(c) || isRunning(c.id) || !c.queue?.length) return;
-  if (c.mode === 'pc') {
-    const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
-    if (blocksReply(live, c)) {
-      if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
-      return;
-    }
-  }
-  const { body } = c.queue.shift();
+// Why background work stopped when a message needed a fresh Claude process.
+function bgStoppedText(o) {
+  const what = o.count === 1 ? 'A background task' : `${o.count} background tasks`;
+  return `${what} from the last reply ${o.count === 1 ? 'was' : 'were'} stopped: ${o.why === 'rewind' ? 'an edit or rewind' : 'a change of effort, permissions, attachments or other settings'} needs a fresh Claude process.`;
+}
+
+// A message sent into the reply that is running now: Claude reads it at its next step, as Enter
+// does in the desktop app. Returns false when it can't go in (no running PC reply that can take it).
+function steerInto(c, body) {
+  const t = turns.get(c.id);
+  const prompt = String(body.prompt || '').trim();
+  if (!t || t.done || !t.job || !prompt || body.attachments?.length || t.conv !== c) return false;
+  if (!steerOnPc(t.job, prompt)) return false;
+  t.steered.push({ body: { ...body, prompt }, at: new Date().toISOString() });
+  c.messages.push({ role: 'user', text: prompt, ts: new Date().toISOString(), steered: true });
   save();
-  const files = await uploads.resolve(body.attachments);
-  const prompt = String(body.prompt || '').trim() || (files.length ? 'Please look at the attached file' + (files.length > 1 ? 's.' : '.') : '');
-  if (!prompt) return startQueued(c);
-  startAsk(c, body, files, prompt, new Date().toISOString(), null).catch((e) => console.error('queued message failed:', e.message));
+  pushEvent(t, 'steer', { text: prompt });
+  return true;
+}
+
+// The next message queued in a chat, once its reply has ended.
+// Strictly first in, first out: one start at a time, always the head of the queue.
+async function startQueued(c, tries = 0) {
+  if (!conversations.includes(c) || isRunning(c.id) || starting.has(c.id) || !c.queue?.length) return;
+  starting.add(c.id); // held until the turn exists, so nothing can start in between
+  let body, files, prompt, empty = false;
+  try {
+    if (c.mode === 'pc') {
+      const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
+      if (blocksReply(live, c)) {
+        if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
+        return;
+      }
+    }
+    if (isRunning(c.id) || !c.queue?.length) return;
+    ({ body } = c.queue.shift());
+    save();
+    files = await uploads.resolve(body.attachments);
+    prompt = String(body.prompt || '').trim() || (files.length ? 'Please look at the attached file' + (files.length > 1 ? 's.' : '.') : '');
+    if (prompt) startAsk(c, body, files, prompt, new Date().toISOString(), null).catch((e) => console.error('queued message failed:', e.message));
+    else empty = true;
+  } finally { starting.delete(c.id); }
+  if (empty) startQueued(c); // nothing to send in that one: the next
 }
 
 async function startAsk(c, body, files, prompt, now, viewer) {
-  const t = { events: [], done: false, subs: new Set(), abort: new AbortController(), doneAt: 0 };
+  // steered: messages sent into this reply; taken: how many of the turn's messages Claude has read (its first is the prompt)
+  const t = { events: [], done: false, subs: new Set(), abort: new AbortController(), doneAt: 0, n: ++turnSeq, steered: [], taken: 0 };
   turns.set(c.id, t);
   const emit = (event, data) => pushEvent(t, event, data);
   const abort = t.abort;
@@ -1022,7 +1070,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
   c.messages.push(reply);
   c.updated = now;
   save();
-  emit('conversation', { id: c.id, title: c.title, mode: c.mode });
+  emit('conversation', { id: c.id, title: c.title, mode: c.mode, turn: t.n });
 
   const record = (event, data) => {
     if (event === 'error' && HOSTED && /authentication_failed|Not logged in|invalid.*token|OAuth/i.test(data.message || '')) {
@@ -1062,8 +1110,9 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         t.prompts.set(q.id, q);
         record('prompt', q);
       };
+      const waitMore = () => t.steered.length - (t.steerFailed || 0) > Math.max(0, t.taken - 1); // a message sent into the reply isn't answered yet
       const { code, stderr, relayed } = await runOnPc(job,
-        { onLine: (o) => { if (o.type === 'chatlens_permission_request' || o.type === 'chatlens_permission_closed') onPrompt(o); else if (o.type === 'system' && o.subtype === 'status' && o.permissionMode) record('mode', { mode: o.permissionMode }); else if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'result') noteWindows(o.modelUsage); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+        { waitMore, onLine: (o) => { if (o.type === 'chatlens_taken') { if (++t.taken > 1) record('steer_taken', { n: t.taken - 1 }); } else if (o.type === 'chatlens_steer_failed') t.steerFailed = (t.steerFailed || 0) + 1; else if (o.type === 'chatlens_bg_stopped') record('notice', { text: bgStoppedText(o) }); else if (o.type === 'chatlens_permission_request' || o.type === 'chatlens_permission_closed') onPrompt(o); else if (o.type === 'system' && o.subtype === 'status' && o.permissionMode) record('mode', { mode: o.permissionMode }); else if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'result') noteWindows(o.modelUsage); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.
@@ -1113,6 +1162,9 @@ async function startAsk(c, body, files, prompt, now, viewer) {
     clearInterval(autosave);
     for (const id of t.prompts?.keys() || []) emit('prompt_closed', { id, reason: 'ended' });
     t.prompts?.clear();
+    // Messages sent into this reply that Claude never read go back to the head of the queue, in order.
+    const back = t.steered.slice(Math.max(0, t.taken - 1));
+    if (back.length) { (c.queue ||= []).unshift(...back.map((x) => ({ body: x.body, at: x.at }))); emit('steer_back', { texts: back.map((x) => x.body.prompt) }); }
     c.updated = new Date().toISOString();
     save();
     emit('end', {});
