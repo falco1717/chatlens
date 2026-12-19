@@ -404,6 +404,8 @@ async function runJob(ch, job) {
     await send({ type: 'chatlens_refresh', state: r.ok ? 'done' : 'failed', detail: r.detail });
     return send({ type: 'chatlens_exit', code: 0 });
   }
+  // A job kind this agent doesn't have yet must not run as a reply.
+  if (job.kind) return fail(`This PC's ChatLens agent doesn't know '${job.kind}' — update it.`);
   // Open in the desktop app: relay the message into that live window instead of running it here.
   const live = await liveSessions();
   const desk = !job.newSession && live.find((s) => s.sessionId === job.sessionId && s.entrypoint === 'claude-desktop');
