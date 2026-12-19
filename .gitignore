@@ -9,3 +9,4 @@ workspace/
 deploy/*/
 !deploy/example/
 .env
+__pycache__/
