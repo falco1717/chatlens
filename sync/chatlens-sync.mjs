@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
 import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles } from '../lib/pcjobs.mjs';
+import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly, userLine } from '../lib/prompts.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -263,7 +264,7 @@ function stdinFor(prompt, images) {
   content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
   return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 }
-function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode }, extraDirs = [], streamIn = false) {
+function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode, allowRules }, extraDirs = [], streamIn = false) {
   // fork: an edited message. Continue the original chat from just before it, as this new session.
   const start = newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
     : newSession ? ['--session-id', sessionId]
@@ -274,10 +275,15 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
   if (effort) a.push('--effort', effort);
   if (permission === 'acceptEdits' || permission === 'plan' || permission === 'auto') a.push('--permission-mode', permission);
   else if (fullTools || permission === 'bypassPermissions') a.push('--dangerously-skip-permissions');
-  else a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
+  // Read only: nothing beyond reading is allowed; ChatLens refuses other tools without asking (see lib/prompts.mjs).
+  else a.push('--permission-mode', 'manual', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
   if (streamIn) a.push('--input-format', 'stream-json');
   // Ultracode is a setting; the "ultracode" word in a -p prompt does not switch it on.
-  if (ultracode) a.push('--settings', JSON.stringify({ ultracode: true }));
+  const settings = {};
+  if (ultracode) settings.ultracode = true;
+  // "Always allow" rules ChatLens keeps for this chat (not in Read only or Bypass).
+  if (allowRules?.length && !isReadOnly({ permission })) settings.permissions = { allow: allowRules };
+  if (Object.keys(settings).length) a.push('--settings', JSON.stringify(settings));
   for (const d of extraDirs) a.push('--add-dir', d); // so Claude may read attached files
   return a;
 }
@@ -436,9 +442,14 @@ async function runJob(ch, job) {
     await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
   }
   log('job', job.id, job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
-  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs, images.length > 0), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
+  // Anything that needs your OK (a tool, a question, a plan) goes to ChatLens as a card; the answer
+  // comes back with the jobs poll and is written to Claude Code's stdin, which stays open until the reply ends.
+  const asking = askingAllowed(job);
+  const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', [...cliArgs(job, extraDirs, asking || images.length > 0), ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
   jobsRunning.set(job.id, proc);
-  proc.stdin.end(stdinFor(job.prompt, images));
+  proc.stdin.on('error', () => {}); // it exited
+  const asks = asking ? promptSession(job, { emit: send, write: (t) => { if (proc.stdin.writable) proc.stdin.write(t); } }) : null;
+  if (asking) proc.stdin.write(userLine(job.prompt, images)); else proc.stdin.end(stdinFor(job.prompt, images));
   // Forward stdout in small batches of whole lines.
   let pending = '', stderr = '', timer = null;
   const flush = () => {
@@ -458,10 +469,12 @@ async function runJob(ch, job) {
     let i;
     while ((i = lines.indexOf('\n')) >= 0) {
       const l = lines.slice(0, i); lines = lines.slice(i + 1);
-      if (!l.includes('"result"')) continue;
+      if (!l.includes('"result"') && !(asks && l.includes('"control_'))) continue;
       let o; try { o = JSON.parse(l); } catch { continue; }
+      if (asks?.handle(o)) continue; // a request for you (sent to ChatLens as its own line)
       if (o.type !== 'result' || (o.num_turns === 0 && !o.duration_api_ms)) continue; // not the reply's own result
       resultSeen = true; lines = '';
+      proc.stdin.end();
       leftovers.set(job.sessionId, { proc, pid: proc.pid, jobId: job.id, resultAt: Date.now() });
       break;
     }
@@ -472,6 +485,7 @@ async function runJob(ch, job) {
   proc.on('close', (code) => {
     clearTimeout(timer); pending += '\n'; flush();
     jobsRunning.delete(job.id);
+    asks?.end();
     if (leftovers.get(job.sessionId)?.proc === proc) leftovers.delete(job.sessionId);
     log('job', job.id, 'finished, code', code);
     // A chat started from ChatLens: add it to the desktop app's sidebar too.
@@ -598,6 +612,7 @@ async function runSession() {
     if (!ONCE) {
       const jr = await ch.request({ op: 'jobs' });
       for (const id of jr.stops || []) { const p = jobsRunning.get(id); if (p) { log('job', id, 'stop requested'); p.kill(); } }
+      for (const a of jr.answers || []) if (!answerPrompt(a.job, a.id, a.decision)) log('job', a.job, 'answer for a request that is no longer open:', a.id);
       for (const job of jr.jobs || []) runJob(ch, job).catch((e) => log('job', job.id, 'crashed:', e.message));
     }
 
