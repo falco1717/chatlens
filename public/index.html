@@ -56,6 +56,8 @@
     <symbol id="i-sortlines" viewBox="0 0 24 24"><path d="M3.5 7h11M3.5 12h8M3.5 17h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18.5 5.5v13m-3-3 3 3 3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-views" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4.5v15M12 12h8.5" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
   <div id="app">
@@ -131,14 +133,6 @@
         <div class="tocPop"><ol class="tocList"></ol></div>
       </nav>
       <div id="tocTip" class="tocTip hidden" role="tooltip"></div>
-      <section id="changes" class="changes hidden" aria-label="Changes">
-        <div class="chHead">
-          <div class="chTitleWrap"><h2>Changes</h2><div id="changesSum" class="meta"></div></div>
-          <button type="button" id="changesAll" class="pill hidden">Expand all</button>
-          <button type="button" id="btnCloseChanges" class="icon" aria-label="Close changes" title="Back to the chat"><svg><use href="#i-close"/></svg></button>
-        </div>
-        <div id="changesBody" class="chBody"></div>
-      </section>
       <button id="jumpEnd" class="fab hidden" aria-label="Jump to latest"><svg><use href="#i-down"/></svg></button>
       <button type="button" id="newPill" class="newPill hidden">New messages</button>
       <div id="viewAnnounce" class="viewAnnounce hidden" role="status" aria-live="polite"></div>
@@ -191,6 +185,30 @@
         </div>
       </form>
     </main>
+
+    <!-- Panes beside the chat: Changes, Background tasks, Plan -->
+    <section id="pane" class="pane hidden" aria-label="Pane">
+      <div id="paneGrip" class="paneGrip" role="separator" aria-orientation="vertical" aria-label="Resize pane columns" title="Drag to resize · double-click to reset"></div>
+      <div class="paneHead">
+        <div id="paneTabs" class="paneTabs" role="tablist"></div>
+        <span class="fill"></span>
+        <button type="button" id="paneExpand" class="icon notPhone" aria-label="Expand pane"><svg><use href="#i-expand"/></svg></button>
+        <button type="button" id="paneClose" class="icon" aria-label="Close pane" title="Close pane (Ctrl+\)"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <div id="paneChanges" class="paneBody changes" data-pane="diff">
+        <div class="chBar">
+          <select id="diffScope" aria-label="Diff scope"></select>
+          <span class="fill"></span>
+          <div id="diffMode" class="seg" role="group" aria-label="Diff layout"><button type="button" data-split="0" aria-pressed="true">Unified</button><button type="button" data-split="1" aria-pressed="false">Side by side</button></div>
+          <button type="button" id="changesAll" class="pill hidden">Expand all</button>
+        </div>
+        <div id="changesSum" class="meta chSum"></div>
+        <div id="changesBody" class="chBody"></div>
+      </div>
+      <div id="paneTasks" class="paneBody tasksPane hidden" data-pane="tasks"></div>
+      <div id="panePlan" class="paneBody planPane hidden" data-pane="plan"></div>
+      <div id="paneAnnounce" class="srOnly" role="status" aria-live="polite"></div>
+    </section>
 
     <!-- Claude -->
     <div id="scrim" class="scrim"></div>
@@ -322,6 +340,7 @@
     </nav>
   </div>
   <script src="/app.js"></script>
+  <script src="/panes.js"></script>
   <script src="/composer.js"></script>
 </body>
 </html>

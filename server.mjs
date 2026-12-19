@@ -115,6 +115,7 @@ async function pcJob(job) {
   await runOnPc({ id: crypto.randomUUID(), ...job }, { onLine: (o) => { if (o.type === 'chatlens_job_result') got = o; }, onStatus: () => {} });
   return got || { ok: false, detail: 'The PC did not answer.' };
 }
+const gitCache = new Map(); // pc|folder|what -> { at, p } so the header and pane don't run git on every look
 let usageFetch = null, usageFetchedAt = 0;
 function refreshLiveUsage() {
   if (usageFetch || Date.now() - usageFetchedAt < 60e3) return;
@@ -254,12 +255,13 @@ function attach(req, res, t, from) {
 
 // ---------- helpers ----------
 // Pages compare this with the build they loaded and reload themselves after a deploy.
-const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
 const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATIC = {
   '/': path.join(ROOT, 'public', 'index.html'),
   '/app.js': path.join(ROOT, 'public', 'app.js'),
   '/composer.js': path.join(ROOT, 'public', 'composer.js'),
+  '/panes.js': path.join(ROOT, 'public', 'panes.js'),
   '/style.css': path.join(ROOT, 'public', 'style.css'),
   '/icon.svg': path.join(ROOT, 'public', 'icon.svg'),
   '/manifest.webmanifest': path.join(ROOT, 'public', 'manifest.webmanifest'),
@@ -675,6 +677,44 @@ async function handle(req, res) {
     if (!s) return json(res, 404, { error: 'not found' });
     const key = url.searchParams.get('file');
     return json(res, 200, key ? await fileEdits(s, key) : chatChanges(s));
+  }
+  // Git in the chat's folder, asked on its PC: ?what=status (cached briefly) | diff | commits | commit&sha=
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/git$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'not found' });
+    if (!s.cwd || !/^([A-Za-z]:[\\/]|\/)/.test(s.cwd)) return json(res, 200, { ok: true, repo: false });
+    const what = ['status', 'diff', 'commits', 'commit'].includes(url.searchParams.get('what')) ? url.searchParams.get('what') : 'status';
+    const sha = String(url.searchParams.get('sha') || '');
+    const key = `${s.pc || 'default'}|${s.cwd.toLowerCase()}|${what}|${sha}`;
+    const hit = gitCache.get(key);
+    if (hit && Date.now() - hit.at < (what === 'commit' ? 300e3 : url.searchParams.has('fresh') ? 1500 : 8e3)) return json(res, 200, await hit.p);
+    const job = pcJob({ kind: 'git', cwd: s.cwd, what, sha, pcId: s.pc || 'default' }).catch((e) => ({ ok: false, detail: String(e.message || e) }));
+    gitCache.set(key, { at: Date.now(), p: job });
+    for (const [k, v] of gitCache) if (Date.now() - v.at > 600e3) gitCache.delete(k);
+    const r = await job;
+    if (!r.ok) gitCache.delete(key);
+    const { type, kind, ...out } = r;
+    return json(res, 200, out);
+  }
+  // The plan Claude proposed last (ExitPlanMode), whole, for the Plan pane.
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/plan$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'not found' });
+    const dead = deadBranches(s);
+    let found = null;
+    for (let k = s.messages.length - 1; k >= 0 && !found; k--) {
+      const e = s.messages[k];
+      if (e.role !== 'assistant' || e.sidechain || dead?.has(e.uuid)) continue;
+      const t = [...e.tools].reverse().find((x) => x.name === 'ExitPlanMode');
+      if (t) found = { e, t };
+    }
+    if (!found) return json(res, 200, { plan: null });
+    let input = found.t.input;
+    if (/…\[truncated \d+ chars\]$/.test(input)) input = (await fullToolInputs(s.file, new Set([found.t.id]))).get(found.t.id) || input;
+    let plan = '';
+    try { plan = String(JSON.parse(input).plan || ''); } catch { plan = input.replace(/^\{"plan":"/, ''); }
+    const answer = s.messages.find((x) => x.role === 'tool' && x.toolUseId === found.t.id);
+    return json(res, 200, { plan, i: found.e.i, ts: found.e.ts, state: !answer ? 'waiting' : answer.isError ? 'rejected' : 'accepted' });
   }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/entry\/(\d+)$/))) {
     const s = index.get(m[1]);
