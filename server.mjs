@@ -44,10 +44,35 @@ index.ensureFresh(true).then(() => console.log(`indexed ${index.sessions().lengt
 // desktop app's: a chat's mode there (auto, ask, ...) never sets ChatLens's, and a mode
 // picked here is passed to that one turn only. New chats here start in Bypass permissions.
 const PREFS_FILE = path.join(DATA, 'chat-settings.json');
-const PERMS = /^(bypassPermissions|auto|acceptEdits|plan|default)$/;
+// The desktop app's modes: default = Manual, dontAsk = Don't ask.
+const PERMS = /^(bypassPermissions|auto|acceptEdits|plan|default|dontAsk)$/;
 const EFFORTS = /^(low|medium|high|xhigh|max|ultracode)$/;
 let chatPrefs = {};
 try { chatPrefs = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) || {}; } catch { chatPrefs = {}; }
+// ChatLens's old Read only setting was saved as "default": it opens as Manual now.
+
+// ---------- context window per model (Claude Code reports it at the end of each turn) ----------
+const WINDOWS_FILE = path.join(DATA, 'model-windows.json');
+let modelWindows = {};
+try { modelWindows = JSON.parse(fs.readFileSync(WINDOWS_FILE, 'utf8')) || {}; } catch { modelWindows = {}; }
+function noteWindows(modelUsage) {
+  let changed = false;
+  for (const [id, u] of Object.entries(modelUsage || {})) {
+    const w = Number(u?.contextWindow);
+    for (const k of [id, u?.canonicalModel]) if (k && w > 0 && modelWindows[k] !== w) { modelWindows[k] = w; changed = true; }
+  }
+  if (changed) fs.writeFile(WINDOWS_FILE, JSON.stringify(modelWindows), () => {});
+}
+// Until a turn reports it: older models have 200k, current ones 1M.
+const windowFor = (model) => modelWindows[model] || modelWindows[String(model).replace(/\[.*\]$/, '')]
+  || (/\[1m\]$/.test(model || '') ? 1e6 : /(haiku-4-5|opus-4-1|opus-4-0|sonnet-4-5|sonnet-4-0|claude-3)/.test(model || '') ? 2e5 : 1e6);
+// How full the chat's context is: the latest reply's input (with cache) against the model's window.
+function contextInfo(s) {
+  const c = s?.ctx;
+  if (!c) return null;
+  const window = windowFor(c.model);
+  return { used: c.used, base: s.ctx0 && s.ctx0 <= c.used ? s.ctx0 : null, model: c.model, window, compact_at: Math.max(0, window - 33000), compacted: c.compacted || undefined, at: c.ts || null };
+}
 function savePrefs() {
   const tmp = PREFS_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(chatPrefs, null, 1));
@@ -199,11 +224,12 @@ function attach(req, res, t, from) {
 
 // ---------- helpers ----------
 // Pages compare this with the build they loaded and reload themselves after a deploy.
-const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
 const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATIC = {
   '/': path.join(ROOT, 'public', 'index.html'),
   '/app.js': path.join(ROOT, 'public', 'app.js'),
+  '/composer.js': path.join(ROOT, 'public', 'composer.js'),
   '/style.css': path.join(ROOT, 'public', 'style.css'),
   '/icon.svg': path.join(ROOT, 'public', 'icon.svg'),
   '/manifest.webmanifest': path.join(ROOT, 'public', 'manifest.webmanifest'),
@@ -462,6 +488,7 @@ async function handle(req, res) {
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
       // ChatLens's own choice for this chat; model and effort start from the desktop app's, permissions never do.
       settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions' },
+      context: sub ? null : contextInfo(s),
       subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })),
       subagent: sub || null, subagent_description: sub ? target.description : null,
       earlier: sub ? [] : index.earlierParts(s.id),
@@ -511,6 +538,27 @@ async function handle(req, res) {
     save();
     return json(res, 200, { queue: c.queue.length });
   }
+  // Drag to reorder a queued message.
+  if ((m = p.match(/^\/api\/conversations\/([\w-]+)\/queue\/move$/)) && req.method === 'POST') {
+    const c = conversations.find((x) => x.id === m[1]);
+    const { from, to } = await readBody(req);
+    const n = c?.queue?.length || 0;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= n || to >= n) return json(res, 400, { error: 'bad position' });
+    c.queue.splice(to, 0, c.queue.splice(from, 1)[0]);
+    save();
+    return json(res, 200, { queue: n });
+  }
+  // Send now: a -p turn can't take a message mid-reply, so the running reply stops and this one goes in next.
+  if ((m = p.match(/^\/api\/conversations\/([\w-]+)\/queue\/(\d+)\/now$/)) && req.method === 'POST') {
+    const c = conversations.find((x) => x.id === m[1]);
+    const i = Number(m[2]);
+    if (!c?.queue?.[i]) return json(res, 404, { error: 'not queued' });
+    c.queue.unshift(c.queue.splice(i, 1)[0]);
+    save();
+    const running = isRunning(c.id);
+    if (running) turns.get(c.id)?.abort.abort(); else startQueued(c);
+    return json(res, 200, { ok: true, stopped: running });
+  }
   if ((m = p.match(/^\/api\/conversations\/([\w-]+)$/))) {
     const c = conversations.find((x) => x.id === m[1]);
     if (!c) return json(res, 404, { error: 'not found' });
@@ -536,7 +584,7 @@ async function handle(req, res) {
     const from = Math.max(0, Number(url.searchParams.get('from')) || 0);
     // Resend the last couple of entries: a streamed reply grows in place.
     const start = Math.max(0, Math.min(from, s.messages.length) - 2);
-    return json(res, 200, { total: s.messages.length, start, updated: s.updated, entries: withDead(s, () => s.messages.slice(start).map(viewEntry)) });
+    return json(res, 200, { total: s.messages.length, start, updated: s.updated, context: contextInfo(s), entries: withDead(s, () => s.messages.slice(start).map(viewEntry)) });
   }
   // Continue a chat on the PC in its own session (same id: the desktop app shows the new turns).
   if (p === '/api/continue' && req.method === 'POST') {
@@ -792,7 +840,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         { id: crypto.randomUUID(), sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
           restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined },
-        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'system' && o.subtype === 'init') noteCommands(o); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+        { onLine: (o) => { if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'result') noteWindows(o.modelUsage); if (o.type === 'system' && o.subtype === 'init') noteCommands(o); handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.

@@ -272,7 +272,8 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
   const a = ['-p', ...start, '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
   if (model) a.push('--model', model);
   if (effort) a.push('--effort', effort);
-  if (permission === 'acceptEdits' || permission === 'plan' || permission === 'auto') a.push('--permission-mode', permission);
+  // default = Manual (Claude Code's own mode), dontAsk = Don't ask; no mode = the old read-only setting.
+  if (/^(acceptEdits|plan|auto|default|dontAsk)$/.test(permission || '')) a.push('--permission-mode', permission);
   else if (fullTools || permission === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
   if (streamIn) a.push('--input-format', 'stream-json');
