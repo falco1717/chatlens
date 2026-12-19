@@ -23,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat } from '../lib/pcjobs.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo } from '../lib/pcjobs.mjs';
 import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly, userLine } from '../lib/prompts.mjs';
 
 const HOME = os.homedir();
@@ -370,7 +370,7 @@ async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
   // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat.
-  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename') {
+  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git') {
     const exe = fs.existsSync(CFG.claude) ? CFG.claude : 'claude';
     let r;
     try {
@@ -380,6 +380,7 @@ async function runJob(ch, job) {
         : job.kind === 'memory-save' ? await saveMemory(job.cwd, job.path, job.text)
         : job.kind === 'list-files' ? await listFiles(job.cwd, job.query, job.limit)
         : job.kind === 'rename' ? await renameChat(job)
+        : job.kind === 'git' ? await gitInfo(job)
         : await undoFiles(job.token);
     } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
     await send({ type: 'chatlens_job_result', kind: job.kind, ...r });

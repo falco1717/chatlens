@@ -83,17 +83,19 @@ function folderLabel(c) {
 }
 function desktopListHTML(items, activeId, searching = false) {
   const byDesk = new Map(items.filter((c) => c.desktop_id).map((c) => [c.desktop_id, c]));
+  const bySid = new Map(items.map((c) => [c.session_id, c]));
   const kids = new Map();
   const tops = [];
+  const v = sbView();
   for (const c of items) {
-    const parent = c.parent_desktop_id && byDesk.get(c.parent_desktop_id);
+    const parent = sbParentOf(c, bySid, byDesk);
+    if (parent && !v.sideChats && !searching) continue; // Show → Side chats off
     if (parent && parent !== c) { if (!kids.has(parent.session_id)) kids.set(parent.session_id, []); kids.get(parent.session_id).push(c); }
     else tops.push(c);
   }
   // Like the app: pinned chats, then the sections (the app's own, e.g. "Work", in its
   // order, then ones made here), then everything else by working folder (or by date,
   // or in one run, as picked under Group and sort).
-  const v = sbView();
   const groups = new Map(), rank = new Map();
   const sessOrder = items.find((c) => c.sessions_order != null)?.sessions_order ?? 1e6;
   const mine = (state.sections || []).map((s) => s.name);
@@ -109,8 +111,8 @@ function desktopListHTML(items, activeId, searching = false) {
     if (!groups.has(g)) { groups.set(g, []); rank.set(g, r); }
     groups.get(g).push(c);
   }
-  // A section made here with nothing in it yet still shows.
-  for (const name of mine) if (!groups.has(name) && !items.some((c) => c.group === name)) { groups.set(name, []); rank.set(name, secRank(name, {})); }
+  // A section made here with nothing in it yet still shows (unless Show → Empty groups is off).
+  if (v.emptyGroups) for (const name of mine) if (!groups.has(name) && !items.some((c) => c.group === name)) { groups.set(name, []); rank.set(name, secRank(name, {})); }
   const ordered = [...groups.keys()].map((g, i) => [g, i]).sort((x, y) => (rank.get(x[0]) - rank.get(y[0])) || (x[1] - y[1])).map(([g]) => g);
   state.openKids ||= new Set();
   let n = 0;
@@ -127,11 +129,18 @@ function desktopListHTML(items, activeId, searching = false) {
   for (const g of ordered) {
     const cs = groups.get(g);
     const closed = !searching && state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
-    if (searching && !cs.length) continue;
+    if ((searching || !v.emptyGroups) && !cs.length) continue;
+    if (!searching && g && (v.hiddenSecs || []).includes(g)) continue; // Show → Sections: unticked
     if (g) html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}"><span class="gl">${esc(g)}</span><svg><use href="#i-down"/></svg>${closed ? sbBadgesHTML(cs) : ''}</button>`;
     if (!closed || !g) html += cs.length ? cs.map((c) => row(c, false)).join('') : '<div class="sbNothing">Nothing here yet</div>';
   }
   return html;
+}
+// The chat a row sits under: one picked with "Nest under", else the desktop app's parent.
+function sbParentOf(c, bySid, byDesk) {
+  if (c.nest_detached) return null;
+  const p = (c.nest_parent && bySid.get(c.nest_parent)) || (!c.nest_parent && c.parent_desktop_id && byDesk.get(c.parent_desktop_id));
+  return p && p !== c ? p : null;
 }
 $('#chatList').addEventListener('click', (e) => {
   const fb = e.target.closest('button.folder');
@@ -177,7 +186,7 @@ function renderList() {
   let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !c.hidden) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
-      <div class="t"><span class="tt">${c.live ? liveDot(c.live) : ''}${esc(c.title)}</span>${sbStatusHTML(c)}${sbTailHTML(c)}${sbMoreBtn(c)}</div>
+      <div class="t"><span class="tt">${esc(c.title)}</span>${sbStatusHTML(c)}${sbTailHTML(c)}${sbMoreBtn(c)}</div>
       <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
   // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
@@ -234,6 +243,8 @@ $('#q').addEventListener('keydown', async (e) => {
   } else if (e.key === 'Escape') { $('#q').value = ''; state.searchResults = null; renderList(); }
 });
 ['#project', '#pcFilter', '#showArchived', '#showForks'].forEach((s) => $(s).addEventListener('change', renderList));
+// "archived" and "all transcripts" (CLI-only chats too) stay ticked across reloads.
+for (const id of ['showArchived', 'showForks']) { $('#' + id).checked = !!ls.get(id, false); $('#' + id).addEventListener('change', () => ls.set(id, $('#' + id).checked)); }
 
 async function loadProjects() {
   const ps = await api('/api/projects');
@@ -687,7 +698,7 @@ async function loadEarlierPart() {
 
 function renderHeader() {
   const c = state.chat;
-  closeChanges(true);
+  panesChatChanged();
   $('#empty').classList.add('hidden');
   $('#chatHeader').classList.remove('hidden');
   $('#chatTitle').textContent = c.subagent ? `${c.title} › ${c.subagent_description || c.subagent}` : c.title;
@@ -731,7 +742,9 @@ function updateLivePill() {
   let pill = $('#livePill');
   updateDock(); regroup(); renderDetails();
   if (l?.status !== 'busy') suggestSoon();
-  if (!l) { pill?.remove(); return; }
+  if (typeof panesRefreshSoon === 'function') panesRefreshSoon();
+  // While it works, the spinner beside the title says so (like the desktop app); no pill too.
+  if (!l || l.status === 'busy') { pill?.remove(); return; }
   if (!pill) { pill = document.createElement('span'); pill.id = 'livePill'; $('#chatTitle').prepend(pill); }
   pill.className = `livePill ${l.status === 'busy' ? '' : 'idle'}`;
   pill.innerHTML = `${liveDot(l)}${l.status === 'busy' ? 'Working' : (l.desktop ? 'Open in desktop' : 'Running')}`;
@@ -772,7 +785,7 @@ async function tail() {
       }
       if (stick) t.scrollTop = t.scrollHeight;
       refreshDecisionCards();
-      if (chat._new && r.total) delete chat._new;
+      if (chat._new && r.total) { delete chat._new; renderHeaderExtras(); loadDetails(); sbNoteViewed(); }
       detailsSoon();
       suggestSoon();
     }
@@ -1065,112 +1078,7 @@ $('#toc').addEventListener('mouseover', (e) => {
 });
 $('#toc').addEventListener('mouseleave', () => $('#tocTip').classList.add('hidden'));
 
-// ---------------- Changes: every file Claude changed in the chat ----------------
-// One list for the whole chat (subagents too), each file's edits in order as diffs.
-// A file's edits load when it is opened and on screen, so big chats stay quick.
-const changesOpen = () => !$('#changes').classList.contains('hidden');
-function openChanges(focus) {
-  const c = state.chat;
-  if (!c || c._new) return;
-  // On a phone the side panel is a screen of its own: swap it for this one.
-  if (claudeIsOpen()) { closeClaude(true); history.replaceState({ changes: 1 }, ''); } else if (!history.state?.changes) history.pushState({ changes: 1 }, '');
-  if (mqPhone.matches) document.body.dataset.view = 'chat';
-  $('#changes').classList.remove('hidden');
-  closeToc();
-  loadChanges(Array.isArray(focus) ? focus : null);
-}
-function closeChanges(fromPop) {
-  if (!changesOpen()) return;
-  $('#changes').classList.add('hidden');
-  if (!fromPop && history.state?.changes) history.back();
-}
-window.addEventListener('popstate', (e) => { if (!e.state?.changes && changesOpen()) closeChanges(true); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && changesOpen() && !$('#lightbox:not(.hidden)')) closeChanges(); });
-// The server's file key: Windows paths compare without case or slash differences.
-const changeKey = (f) => (/^[a-z]:/i.test(f) ? f.replace(/\//g, '\\').toLowerCase() : f);
-async function loadChanges(focus) {
-  const sid = state.chat.session_id;
-  const body = $('#changesBody');
-  state.changes = { sid, files: new Map() };
-  $('#changesSum').textContent = '';
-  body.innerHTML = '<div class="muted chEmpty">Loading…</div>';
-  let d;
-  try { d = await api(`/api/chat/${sid}/changes`); } catch (e) { body.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
-  if (state.changes?.sid !== sid) return;
-  state.changes.data = d;
-  const num = (a, n) => `<span class="add">+${a}</span><span class="del">−${n}</span>`;
-  $('#changesSum').innerHTML = d.files.length ? `All changes · ${d.files.length} file${d.files.length > 1 ? 's' : ''} changed ${num(d.add, d.del)}` : 'All changes';
-  $('#changesAll').classList.toggle('hidden', d.files.length < 2);
-  $('#changesAll').textContent = 'Expand all';
-  if (!d.files.length) { body.innerHTML = '<div class="chEmpty"><b>Changes appear here</b><p class="muted">Claude hasn’t changed any files in this chat.</p></div>'; return; }
-  const cwd = (d.cwd || '').replace(/[\\/]+$/, '');
-  // Files in the chat's folder first (by path inside it), then the rest.
-  const inside = (f) => !!cwd && f.slice(0, cwd.length).toLowerCase() === cwd.toLowerCase() && /[\\/]/.test(f[cwd.length] || '');
-  const rows = d.files.map((f) => ({ ...f, inside: inside(f.file), rel: inside(f.file) ? f.file.slice(cwd.length + 1) : f.file }))
-    .sort((a, b) => (b.inside - a.inside) || a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()));
-  // Long folders keep their last few parts: "…\connector\internal\webui".
-  const shortDir = (dir) => { const parts = dir.split(/[\\/]/); const sep = dir.includes('\\') ? '\\' : '/'; return parts.length > 4 ? '…' + sep + parts.slice(-3).join(sep) : dir; };
-  let html = '';
-  rows.forEach((f, n) => {
-    if (!f.inside && rows[0].inside && (n === 0 || rows[n - 1].inside)) html += '<div class="chGroup">Outside the chat’s folder</div>';
-    const name = baseName(f.rel), dir = shortDir(f.rel.slice(0, Math.max(0, f.rel.length - name.length - 1)));
-    html += `<details class="chFile" data-key="${esc(f.key)}"><summary title="${esc(f.file)}"><svg class="chev"><use href="#i-down"/></svg><span class="chName">${esc(name)}</span><span class="chDir">${esc(dir)}</span><span class="fill"></span><span class="chCount">${f.edits > 1 ? `${f.edits} edits` : ''}</span>${num(f.add, f.del)}</summary><div class="chEdits"></div></details>`;
-  });
-  body.innerHTML = html;
-  // A single file opens by itself.
-  if (d.files.length === 1) body.querySelector('.chFile').open = true;
-  // Opened from a turn's "View changes": open its files and scroll to the first.
-  if (focus?.length) {
-    const keys = new Set(focus.map(changeKey));
-    const hits = [...body.querySelectorAll('.chFile')].filter((f) => keys.has(f.dataset.key));
-    hits.forEach((f) => (f.open = true));
-    hits[0]?.scrollIntoView({ block: 'start' });
-  }
-}
-// Load an open file's edits once it scrolls into view.
-const changesSeen = new IntersectionObserver((xs) => xs.forEach((x) => { if (x.isIntersecting) { changesSeen.unobserve(x.target); loadFileEdits(x.target.closest('.chFile')); } }), { root: $('#changesBody'), rootMargin: '400px 0px' });
-$('#changesBody').addEventListener('toggle', (e) => {
-  const f = e.target;
-  if (!f.classList?.contains('chFile') || !f.open || f.dataset.loaded) return;
-  changesSeen.observe(f.querySelector('.chEdits'));
-}, true);
-const EDIT_LABEL = { Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote the file', NotebookEdit: 'Edited a notebook cell' };
-async function loadFileEdits(f) {
-  if (!f || f.dataset.loaded || !state.changes) return;
-  f.dataset.loaded = '1';
-  const box = f.querySelector('.chEdits'), sid = state.changes.sid, key = f.dataset.key;
-  box.innerHTML = '<div class="muted small">Loading…</div>';
-  try {
-    const r = await api(`/api/chat/${sid}/changes?file=${encodeURIComponent(key)}`);
-    if (state.changes?.sid !== sid) return;
-    box.innerHTML = r.edits.map((x) => {
-      // The counts this diff shows; the server's estimate when the edit is too long to diff.
-      const n = { add: 0, del: 0 }, diff = diffHTML(x.name, x.input, n);
-      if (diff.includes('diffNote')) { n.add = x.add; n.del = x.del; }
-      return `<div class="chEdit"><div class="chEditHead"><span>${esc(EDIT_LABEL[x.name] || x.name)}${x.sub ? ` <span class="chSub" title="${esc(x.sub_description || '')}">by a subagent</span>` : ''}</span><span class="muted">${esc(fmtDate(x.ts))}</span>${!x.sub && state.chat?.session_id === sid && !state.chat.subagent ? `<button type="button" class="chJump" data-i="${x.i}">Show in chat</button>` : ''}<span class="fill"></span><span class="add">+${n.add}</span><span class="del">−${n.del}</span></div>${diff}</div>`;
-    }).join('') || '<div class="muted small">No edits.</div>';
-  } catch (e) { f.dataset.loaded = ''; box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-}
-$('#changes').addEventListener('click', (e) => {
-  if (e.target.closest('#btnCloseChanges')) return closeChanges();
-  if (e.target.closest('#changesAll')) {
-    const files = [...$('#changesBody').querySelectorAll('.chFile')];
-    const open = files.some((f) => !f.open);
-    files.forEach((f) => (f.open = open));
-    $('#changesAll').textContent = open ? 'Collapse all' : 'Expand all';
-    return;
-  }
-  const j = e.target.closest('.chJump');
-  if (j) { closeChanges(); jumpToTool(Number(j.dataset.i)); }
-});
-$('#btnChanges').addEventListener('click', openChanges);
-// Ctrl+Shift+D, like the desktop app's "Toggle changes".
-document.addEventListener('keydown', (e) => {
-  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.code !== 'KeyD' || !state.chat) return;
-  e.preventDefault();
-  if (changesOpen()) closeChanges(); else openChanges();
-});
-$('#details').addEventListener('click', (e) => { if (e.target.closest('[data-open-changes]')) openChanges(); });
+// ---------------- Changes, Background tasks and Plan: panes beside the chat (public/panes.js) ----------------
 
 // ---------------- navigation ----------------
 // Phone: one screen at a time (body[data-view]) with a bottom tab bar.
@@ -2614,6 +2522,7 @@ function chatOptsChanged() {
   drawFast();
 }
 for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) $(id).addEventListener('change', chatOptsChanged);
+$('#replyPerm').addEventListener('change', () => renderDetails()); // Details → Permissions follows the box
 
 // ---- Fast mode (/fast in Claude Code): faster output on Opus, charged at a higher rate ----
 // Claude Code's own wording for why it can't run.
@@ -2743,11 +2652,11 @@ function renderDetails() {
   if (plan) html += sec('tasks', 'Tasks', `${plan.filter((x) => x.status === 'completed').length}/${plan.length}`, `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`);
   const bg = det.background || [];
   const running = bg.filter((b) => b.status === 'running').length;
-  if (bg.length) html += sec('background', 'Background tasks', running ? `${running} running` : bg.length, bg.map((b) => `<a class="bgRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="bgLabel">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(b.status === 'running' ? 'running' : b.status)}</span></a>`).join(''));
+  if (bg.length) html += sec('background', 'Background tasks', running ? `${running} running` : bg.length, bg.map((b) => `<a class="bgRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="bgLabel">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(typeof taskGroup === 'function' ? { running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', ended: 'Ended' }[taskGroup(b.status)] : b.status)}</span></a>`).join('') + '<button type="button" class="dAllChanges" data-open-tasks>Open Background tasks</button>');
   html += sec('env', 'Environment', esc(e.pc || ''), [
     kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
     kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
-    kv(e.desktop ? 'Permissions (desktop app)' : 'Permissions', e.perm && (PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
+    e.desktop ? kv('Permissions (desktop app)', e.perm && (PERM_LABEL[e.perm] || e.perm)) : '', kv(e.desktop ? 'Permissions (ChatLens)' : 'Permissions', PERM_LABEL[$('#replyPerm').value] || e.perm && (PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
     kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
   ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
   const conn = det.connectors || [];
@@ -2799,7 +2708,7 @@ function showNewChat() {
   document.body.classList.add('new-chat');
   $('#empty').classList.add('hidden');
   $('#chatHeader').classList.add('hidden');
-  closeChanges(true);
+  closeAllPanes(true);
   const folders = chatFolders();
   const last = ls.get('newChatFolder', '');
   const multi = state.pcs?.length > 1;
@@ -3134,7 +3043,7 @@ document.addEventListener('click', (ev) => {
   if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) before editing an earlier message.');
   state.editing = { sid: state.chat.session_id, uuid: e.uuid, i: e.i };
   const bar = $('#editBar');
-  bar.innerHTML = `<b>Forking from this message.</b> Sending starts a new branch chat from just before it (the desktop app gets it too); this chat stays as it was.
+  bar.innerHTML = `<b>Forking from this message.</b> Sending starts a new branch chat from just before it${forkDesktopNote()}; this chat stays as it was.
     <label class="editFiles"><input type="checkbox" id="editRestore"> Also put files back the way they were at this message</label>
     <button type="button" class="linkish" id="editCancel">Cancel</button>`;
   bar.classList.remove('hidden');
@@ -3172,7 +3081,7 @@ async function startEdit(text) {
   // the branch keeps the conversation up to the edited message; show that much until its own copy syncs
   const kept = from.entries.slice(0, ed.i);
   const now = new Date().toISOString();
-  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: (from.title || 'Chat') + ' (edited)', cwd: from.cwd, project: from.project, created: now, updated: now, entries: kept, subagents: [], earlier: [], settings: from.settings || {} };
+  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: from.title || 'Chat', cwd: from.cwd, project: from.project, created: now, updated: now, entries: kept, subagents: [], earlier: [], settings: from.settings || {} };
   location.hash = `#/chat/${sid}`;
   renderHeader();
   $('#transcript').innerHTML = '';
@@ -4122,7 +4031,7 @@ $('#setWidth').addEventListener('change', (e) => { ls.set('transcriptWidth', e.t
 // Pins, archive, unread, "completed", hidden chats and sections are kept by the ChatLens
 // server, so they follow you between the PC and the phone. Rename also goes to the PC
 // (custom-title.json + the transcript), the way the desktop app picks up a new name.
-const SB_DEFAULT = { group: 'folder', sort: 'updated', dir: 'desc', meta: false };
+const SB_DEFAULT = { group: 'folder', sort: 'updated', dir: 'desc', meta: false, sideChats: true, emptyGroups: true, hiddenSecs: [] };
 const sbView = () => ({ ...SB_DEFAULT, ...ls.get('sbView', {}) });
 function setSbView(patch) { ls.set('sbView', { ...sbView(), ...patch }); renderList(); }
 const sbTime = (c, v = sbView()) => (v.sort === 'created' ? c.created || '' : lastAt(c));
@@ -4314,6 +4223,8 @@ async function sbExport(c) {
   } catch (e) { sbToast(`Couldn’t export: ${e.message}`); }
 }
 // Fork: a new chat carrying the whole conversation, made when you send its first message.
+// It is added to the desktop app only when Settings says chats started here go there.
+const forkDesktopNote = () => (ls.get('addToDesktop', true) ? ' (the desktop app gets it too)' : '');
 async function sbFork(c) {
   const id = c.session_id;
   if (state.chat?.session_id !== id) {
@@ -4326,7 +4237,7 @@ async function sbFork(c) {
   if (state.rewind) endRewind();
   state.editing = { sid: id, whole: true, i: state.chat.entries.length };
   const bar = $('#editBar');
-  bar.innerHTML = '<b>Forking this session.</b> Sending starts a new chat with the whole conversation so far (the desktop app gets it too); this one stays as it was. <button type="button" class="linkish" id="editCancel">Cancel</button>';
+  bar.innerHTML = `<b>Forking this session.</b> Sending starts a new chat with the whole conversation so far${forkDesktopNote()}; this one stays as it was. <button type="button" class="linkish" id="editCancel">Cancel</button>`;
   bar.classList.remove('hidden');
   $('#editCancel').onclick = cancelEdit;
   setReplyPlaceholder();
@@ -4345,13 +4256,37 @@ async function startForkSession(text) {
   saveChatSettings(sid);
   cancelEdit();
   const now = new Date().toISOString();
-  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: (from.title || 'Chat') + ' (fork)', cwd: from.cwd, project: from.project, created: now, updated: now, entries: from.entries.slice(), subagents: [], earlier: [], settings: from.settings || {} };
+  state.chat = { _key: sid + '|', _new: true, session_id: sid, title: from.title || 'Chat', cwd: from.cwd, project: from.project, created: now, updated: now, entries: from.entries.slice(), subagents: [], earlier: [], settings: from.settings || {} };
   location.hash = `#/chat/${sid}`;
   renderHeader();
   $('#transcript').innerHTML = '';
   state.first = state.rendered = Math.max(0, state.chat.entries.length - CHUNK);
   renderMore(state.chat.entries.length);
   return sendInline(conv, sid, text, {});
+}
+
+// ---- nest under another chat (ChatLens's own; the desktop app keeps its own nesting) ----
+function sbNestTargets(c) {
+  const folder = (x) => (x.folder || x.cwd || '').toLowerCase();
+  const list = state.chats.filter((x) => x.session_id !== c.session_id && !x.archived && !x.hidden && !x.nest_parent && (x.desktop_id || x.started_here || x.pinned))
+    .sort((a, b) => ((folder(b) === folder(c)) - (folder(a) === folder(c))) || lastAt(b).localeCompare(lastAt(a))).slice(0, 12);
+  if (!list.length) return [{ label: 'No sessions to nest under', disabled: true }];
+  const own = c.nest_parent || c.nest_detached;
+  return [...list.map((x) => ({ label: x.title || 'Untitled', checked: c.nest_parent === x.session_id, act: () => sbNest(c, x.session_id) })),
+    own && '-', own && { label: 'Use the desktop app’s nesting', act: () => sbNest(c, null) }];
+}
+async function sbNest(c, parent) {
+  sbPatch([c.session_id], parent ? { nest_parent: parent, nest_detached: undefined } : parent === '' ? { nest_parent: undefined, nest_detached: true } : { nest_parent: undefined, nest_detached: undefined });
+  if (parent) { state.openKids ||= new Set(); state.openKids.add(parent); renderList(); }
+  if (!await sbSet('nest', c.session_id, { parent })) return;
+  sbToast(parent ? `Nested under ${state.byId.get(parent)?.title || 'that session'}` : parent === '' ? 'Detached to top level' : 'Nesting reset');
+}
+// More → Transcript view for one chat (the open chat redraws at once).
+function sbSetView(id, v) {
+  if (state.chat?.session_id === id) return setViewMode(v || defaultView(), true);
+  const m = ls.get('chatViews', {});
+  if (v && v !== defaultView()) m[id] = v; else delete m[id];
+  ls.set('chatViews', m);
 }
 
 // ---- rename: inline in the row or the header ----
@@ -4416,10 +4351,18 @@ function sessionMenu(c) {
   const working = r.state === 'running' || r.state === 'awaiting';
   const pr = mainPr(c);
   const sections = sbSections();
+  const curView = ls.get('chatViews', {})[id] || null;
   const more = [
     { label: 'Copy session ID', act: () => sbCopyId(c) },
     { label: 'Export', act: () => sbExport(c) },
+    '-',
+    { label: 'Transcript view', sub: () => [
+      ...VIEWS.map((v) => ({ label: VIEW_LABEL[v], checked: curView === v, act: () => sbSetView(id, v) })),
+      '-',
+      { label: `Default (${VIEW_LABEL[defaultView()]})`, checked: !curView, act: () => sbSetView(id, null) },
+    ] },
   ];
+  const nested = !!sbParentOf(c, new Map(state.chats.map((x) => [x.session_id, x])), new Map(state.chats.filter((x) => x.desktop_id).map((x) => [x.desktop_id, x])));
   return [
     pr && { label: 'Open PR', key: 'g', act: () => window.open(pr.url, '_blank', 'noopener') },
     '-',
@@ -4434,6 +4377,8 @@ function sessionMenu(c) {
       { label: 'New section', act: () => sbNewSection(c) },
       c.group && { label: `Remove from ${c.group}`, act: () => sbMove(c, null) },
     ] },
+    { label: 'Nest under', sub: () => sbNestTargets(c) },
+    nested && { label: 'Detach to top level', act: () => sbNest(c, '') },
     '-',
     mqPhone.matches && state.chat?.session_id === id && { label: $('#chatHeader').classList.contains('tools-open') ? 'Hide find and view' : 'Find and view', act: toggleTools },
     { label: 'Fork', key: 'f', disabled: !!c._new, act: () => sbFork(c) },
@@ -4586,7 +4531,8 @@ $('#chatList').addEventListener('dblclick', (e) => {
 function sbGroupSortMenu() {
   const v = sbView();
   const radio = (label, on, act) => ({ label, checked: on, act });
-  const isDefault = JSON.stringify({ group: v.group, sort: v.sort, dir: v.dir, meta: v.meta }) === JSON.stringify(SB_DEFAULT);
+  const isDefault = JSON.stringify({ group: v.group, sort: v.sort, dir: v.dir, meta: v.meta, sideChats: v.sideChats, emptyGroups: v.emptyGroups, hiddenSecs: v.hiddenSecs }) === JSON.stringify(SB_DEFAULT);
+  const secs = sbSections();
   return [
     { label: 'Group by', sub: () => [
       radio('Date', v.group === 'date', () => setSbView({ group: 'date' })),
@@ -4603,7 +4549,12 @@ function sbGroupSortMenu() {
     ] },
     { label: 'Show', sub: () => [
       { label: 'Metadata', checked: !!v.meta, act: () => setSbView({ meta: !v.meta }) },
-      { label: 'Archived', checked: $('#showArchived').checked, act: () => { $('#showArchived').checked = !$('#showArchived').checked; renderList(); } },
+      { label: 'Side chats', checked: !!v.sideChats, act: () => setSbView({ sideChats: !v.sideChats }) },
+      { label: 'Empty groups', checked: !!v.emptyGroups, act: () => setSbView({ emptyGroups: !v.emptyGroups }) },
+      { label: 'Archived', checked: $('#showArchived').checked, act: () => { $('#showArchived').checked = !$('#showArchived').checked; ls.set('showArchived', $('#showArchived').checked); renderList(); } },
+      secs.length && '-',
+      secs.length && { label: 'Sections', disabled: true },
+      ...secs.map((n) => ({ label: n, checked: !(v.hiddenSecs || []).includes(n), act: () => setSbView({ hiddenSecs: (v.hiddenSecs || []).includes(n) ? v.hiddenSecs.filter((x) => x !== n) : [...(v.hiddenSecs || []), n] }) })),
     ] },
     '-',
     { label: 'Reset to defaults', disabled: isDefault, reason: 'Grouping and sorting are already at their defaults.', act: () => { ls.set('sbView', {}); renderList(); } },
@@ -4630,7 +4581,7 @@ function sbGroupSortMenu() {
 // The open chat counts as seen (on a phone, only while its screen is showing).
 function sbNoteViewed() {
   const c = state.chat;
-  if (!c || c._new || c.subagent || document.visibilityState !== 'visible') return;
+  if (!c || (c._new && !state.byId?.has(c.session_id)) || c.subagent || document.visibilityState !== 'visible') return;
   if (mqPhone.matches && document.body.dataset.view !== 'chat') return;
   if (state.sbKeepUnread === c.session_id) return;
   const li = state.byId.get(c.session_id);
@@ -4651,8 +4602,10 @@ function sbToast(text, undo) {
   el.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button" class="linkish" data-undo>Undo</button>' : ''}`;
   el.classList.add('show');
   state.sbUndo = undo || null;
-  if (undo) el.querySelector('[data-undo]').onclick = () => { const u = state.sbUndo; state.sbUndo = null; el.classList.remove('show'); u?.(); };
-  state.sbToastTimer = setTimeout(() => { el.classList.remove('show'); state.sbUndo = null; }, 6000);
+  // Gone means gone: hidden, emptied (so screen readers and later looks don't find it), Undo spent.
+  const hide = () => { clearTimeout(state.sbToastTimer); el.classList.remove('show'); state.sbUndo = null; state.sbToastTimer = setTimeout(() => { if (!el.classList.contains('show')) el.innerHTML = ''; }, 200); };
+  if (undo) el.querySelector('[data-undo]').onclick = () => { const u = state.sbUndo; hide(); u?.(); };
+  state.sbToastTimer = setTimeout(hide, 6000);
 }
 document.addEventListener('keydown', (e) => {
   if (!state.sbUndo || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
@@ -4709,8 +4662,6 @@ function sbSendPrompt(text) {
   autoGrow($('#reply')); updateSendButton();
   $('#replyBar').requestSubmit();
 }
-// The branch row's +A −D opens the Changes pane.
-function openChangesView() { openChanges(); }
 function sbChatEdits(c) {
   let add = 0, del = 0;
   for (const e of c.entries || []) {
@@ -4749,10 +4700,19 @@ function renderHeaderExtras() {
   const busy = (li && sbRowOf(li).state === 'running') || li?.live?.status === 'busy' || !!(state.pending && !state.pending.done && state.pending.sessionId === c.session_id);
   line.querySelector('.hdrSpin').classList.toggle('hidden', !busy);
   head.classList.toggle('hdrBusy', busy);
-  // Branch row: branch, +A −D (opens Changes), Commit, Create PR ▾ or the PR.
+  requestAnimationFrame(() => $('#viewer').style.setProperty('--hdr-h', head.offsetHeight + 10 + 'px')); // announcements sit below the header, not over the find box
+  // Branch row: branch, +A −D (opens Changes), then one button that fits the state:
+  // the PR, Commit (uncommitted changes), or Create PR ▾ (a branch ahead of its base).
+  if (!sub) gitWatch(c, busy);
+  const g = sub ? null : gitFor(c.session_id);
+  const repo = g?.repo === true;
+  const branch = repo ? g.branch : g?.repo === false ? null : (c.git_branch && c.git_branch !== 'HEAD' ? c.git_branch : null);
+  // In a repo the chip is the real working tree; elsewhere it is Claude's own edits.
+  const mine = sbChatEdits(c);
+  const add = repo ? g.add : mine.add, del = repo ? g.del : mine.del;
+  const dirty = repo ? g.count > 0 : !!(add || del);
   let br = $('#branchRow');
-  const branch = c.git_branch && c.git_branch !== 'HEAD' ? c.git_branch : null;
-  if (!branch || sub) { br?.remove(); return; }
+  if (sub || (!branch && !(g?.repo === false && dirty))) { br?.remove(); return; }
   if (!br) {
     br = document.createElement('div');
     br.id = 'branchRow'; br.className = 'branchRow'; br.setAttribute('aria-label', 'Repository and pull request controls');
@@ -4764,26 +4724,34 @@ function renderHeaderExtras() {
       if (b.dataset.br === 'commit') return sbSendPrompt(BRANCH_PROMPTS.commit);
       if (b.dataset.br === 'pr') return sbSendPrompt(BRANCH_PROMPTS.pr);
       if (b.dataset.br === 'prmenu') {
-        const r = b.getBoundingClientRect(), cur = state.byId.get(state.chat?.session_id);
-        const repo = cur?.prs?.find((p) => p.repo)?.repo;
+        const r = b.getBoundingClientRect(), cur = state.byId.get(state.chat?.session_id), gi = gitFor(state.chat?.session_id);
+        const ghRepo = gi?.github || cur?.prs?.find((p) => p.repo)?.repo;
+        const name = gi?.branch || state.chat.git_branch;
         sbOpenMenu([
           { label: 'Create PR', checked: true, act: () => sbSendPrompt(BRANCH_PROMPTS.pr) },
           { label: 'Create draft PR', checked: false, act: () => sbSendPrompt(BRANCH_PROMPTS.draft) },
-          repo && '-',
-          repo && { label: 'Manually create PR', act: () => window.open(`https://github.com/${repo}/compare/${encodeURIComponent(state.chat.git_branch)}?expand=1`, '_blank', 'noopener') },
+          ghRepo && '-',
+          ghRepo && { label: 'Manually create PR', act: () => window.open(`https://github.com/${ghRepo}/compare/${gi?.base ? encodeURIComponent(gi.base) + '...' : ''}${encodeURIComponent(name)}?expand=1`, '_blank', 'noopener') },
         ], { x: r.left, y: r.bottom + 4 }, { label: 'More PR options' });
       }
     });
   }
-  const { add, del } = sbChatEdits(c);
   const pr = li && mainPr(li);
   const open = pr && /open|draft/i.test(pr.state || 'open');
   const wait = busy ? 'Available once Claude finishes this turn.' : '';
   const dis = (why) => (why ? `aria-disabled="true" title="${esc(why)}"` : '');
-  br.innerHTML = `<span class="brName" title="${esc(branch)}"><svg><use href="#i-branch"/></svg>${esc(branch)}</span>`
-    + (add || del ? `<button type="button" class="brDiff" data-br="diff" title="Show changes"><span class="add">+${add}</span><span class="del">−${del}</span></button>` : '')
-    + '<span class="fill"></span>'
-    + (add || del ? `<button type="button" class="brBtn" data-br="commit" ${dis(wait)}>Commit</button>` : '')
-    + (open ? `<a class="brPr ${prState(pr)[2]}" href="${esc(pr.url)}" target="_blank" rel="noopener"><svg><use href="#i-${prState(pr)[1]}"/></svg>#${esc(pr.n)} · ${prState(pr)[0]}</a>`
-      : `<span class="brSplit"><button type="button" class="brBtn" data-br="pr" ${dis(wait)}>Create PR</button><button type="button" class="brBtn brCaret" data-br="prmenu" aria-label="More PR options" ${dis(wait)}><svg><use href="#i-down"/></svg></button></span>`);
+  const prWhy = !repo ? '' : !g.remote ? 'Add a GitHub remote to create a pull request' : g.onBase ? 'Already on the base branch — check out a feature branch first' : g.base && !g.baseAhead ? 'No changes to create a PR from' : '';
+  let action = '';
+  if (open) action = `<a class="brPr ${prState(pr)[2]}" href="${esc(pr.url)}" target="_blank" rel="noopener"><svg><use href="#i-${prState(pr)[1]}"/></svg>#${esc(pr.n)} · ${prState(pr)[0]}</a>`;
+  else if (dirty && (repo || !g)) action = `<button type="button" class="brBtn primary" data-br="commit" ${dis(wait)}>Commit</button>`;
+  else if (repo && !(g.onBase && !g.remote)) {
+    const why = wait || prWhy;
+    action = `<span class="brSplit"><button type="button" class="brBtn" data-br="pr" ${dis(why)}>Create PR</button><button type="button" class="brBtn brCaret" data-br="prmenu" aria-label="More PR options" ${dis(why)}><svg><use href="#i-down"/></svg></button></span>`;
+  }
+  const where = repo ? [g.branch, g.upstream && `tracking ${g.upstream}`, g.ahead && `${g.ahead} to push`, g.behind && `${g.behind} behind`, g.base && !g.onBase && `${g.baseAhead} commit${g.baseAhead === 1 ? '' : 's'} ahead of ${g.base}`].filter(Boolean).join(' · ') : branch || '';
+  const label = branch ? `<svg><use href="#i-branch"/></svg>${esc(branch)}` : `<svg><use href="#i-doc"/></svg>${esc(li ? folderLabel(li) : baseName(c.cwd || ''))}`;
+  const chipTip = repo ? `Uncommitted changes: ${g.count} file${g.count === 1 ? '' : 's'}` : 'Claude’s edits in this chat';
+  br.innerHTML = `<span class="brName" title="${esc(where || (g?.repo === false ? 'Not a git repository' : ''))}">${label}${repo && g.ahead ? `<span class="brAhead" title="${g.ahead} commit${g.ahead === 1 ? '' : 's'} not pushed">↑${g.ahead}</span>` : ''}</span>`
+    + (add || del || (repo && g.count) ? `<button type="button" class="brDiff" data-br="diff" title="${esc(chipTip)}"><span class="add">+${add}</span><span class="del">−${del}</span></button>` : '')
+    + '<span class="fill"></span>' + action;
 }
