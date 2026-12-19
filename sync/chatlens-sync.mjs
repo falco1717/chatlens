@@ -340,7 +340,11 @@ async function takeOver(sessionId, { answering = false } = {}) {
 }
 
 async function runJob(ch, job) {
-  const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
+  // One job's events go out one after another: over HTTPS each is its own request, and the
+  // end-of-reply marker must not overtake the last output lines (the server would see no result).
+  let posted = Promise.resolve();
+  const post = (buf) => (posted = posted.then(() => ch.request({ op: 'event', job: job.id }, buf)).catch(() => {}));
+  const send = (obj) => post(Buffer.from(JSON.stringify(obj) + '\n'));
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
   // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat.
   if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git') {
@@ -454,7 +458,7 @@ async function runJob(ch, job) {
     timer = null;
     if (!pending) return;
     const chunk = pending; pending = '';
-    ch.request({ op: 'event', job: job.id }, Buffer.from(chunk)).catch(() => {});
+    post(Buffer.from(chunk));
   };
   jobsRunning.set(job.id, { kill: () => cli.interrupt() });
   const finish = (code, stderr) => {
