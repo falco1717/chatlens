@@ -620,6 +620,7 @@ async function tail() {
       const stick = allShown && t.scrollTop + t.clientHeight > t.scrollHeight - 160;
       chat.entries.splice(r.start, Infinity, ...r.entries);
       chat.updated = r.updated;
+      if (r.context !== undefined) { chat.context = r.context; renderUsage(); }
       const redrawFrom = Math.max(r.start, state.first || 0);
       if (state.rendered > redrawFrom) {
         // re-draw the changed tail in place
@@ -1002,6 +1003,7 @@ function stopPending() {
 
 function setReplyBusy(busy) {
   state.replyBusy = busy;
+  if (typeof renderQueue === 'function') renderQueue();
   $('#reply').disabled = false; // you can type (and queue) while Claude works
   updateSendButton();
   setReplyPlaceholder();
@@ -1012,7 +1014,8 @@ function updateSendButton() {
   const stop = !!state.replyBusy && !$('#reply').value.trim() && !readyFiles('reply').length;
   send.classList.toggle('stop', stop);
   send.innerHTML = `<svg><use href="#i-${stop ? 'stop' : 'send'}"/></svg>`;
-  send.setAttribute('aria-label', stop ? 'Stop' : state.replyBusy ? 'Queue this message' : 'Send');
+  send.setAttribute('aria-label', stop ? 'Stop' : state.replyBusy ? 'Queue for later' : 'Send');
+  send.title = stop ? 'Stop (Esc)' : state.replyBusy ? 'Queue for later (Enter)' : '';
 }
 
 let pendingRaf = 0;
@@ -1023,7 +1026,7 @@ function drawPending(scroll) {
     pendingRaf = 0;
     const p = state.pending; // read now: it may have settled since this was queued
     let el = $('#pendingTurn');
-    if (!p || state.chat?.session_id !== p.sessionId) { el?.remove(); return; }
+    if (!p || state.chat?.session_id !== p.sessionId) { el?.remove(); if (typeof renderQueue === 'function') renderQueue(); return; }
     const t = $('#transcript');
     const stick = scroll || t.scrollTop + t.clientHeight > t.scrollHeight - 160;
     if (!el) { el = document.createElement('div'); el.id = 'pendingTurn'; }
@@ -1032,15 +1035,14 @@ function drawPending(scroll) {
     const earlier = (p.history || []).map((h) => `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(h.files)}${h.text ? `<div class="body">${esc(h.text)}</div>` : ''}</div>
       <div class="entry assistant pending">${msgHTML({ ...h.reply, role: 'assistant', _live: false })}</div>`).join('');
-    const queued = (p.queued || []).map((q, i) => `
-      <div class="entry user queued"><div class="who"><span>Queued · goes in when Claude finishes</span><button type="button" class="linkish unqueue" data-unqueue="${i}">Remove</button></div>${filesLine(q.files)}<div class="body">${esc(q.text)}</div></div>`).join('');
     el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
         ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
         ${p.done && !p.relayed ? '' : `<div class="pendingStatus">${esc(p.status || '')}</div>`}
-      </div>` + queued;
+      </div>`;
     if (stick) t.scrollTop = t.scrollHeight;
+    if (typeof renderQueue === 'function') renderQueue(); // queued messages wait above the box
   });
 }
 
@@ -1918,7 +1920,10 @@ async function resumeInline(sessionId) {
 // ---------------- reply box: model, effort and permissions, like the desktop app ----------------
 // Each chat opens with its own settings from the desktop app; changes stick per chat for this visit.
 state.chatOpts = new Map();
-const PERM_LABEL = { bypassPermissions: 'Bypass permissions', auto: 'Auto', acceptEdits: 'Accept edits', plan: 'Plan mode', default: 'Read only' };
+// The desktop app's permission modes, in its order (default = Manual).
+const PERM_LABEL = { default: 'Manual', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', bypassPermissions: 'Bypass permissions', dontAsk: "Don't ask" };
+// Values older ChatLens builds used.
+const PERM_OLD = { 'Plan mode': 'plan', 'Read only': 'default', readOnly: 'default' };
 const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+)(?:-\d{8})?$/, ' $1.$2').replace(/^\w/, (x) => x.toUpperCase());
 function setSel(sel, v, label) {
   if (v == null || v === '') return;
@@ -1934,12 +1939,14 @@ function applyChatSettings() {
   setSel($('#replyEffort'), o.effort || st.effort || ls.get('effort', 'high'));
   // ChatLens's own setting for this chat (the server keeps it); never the desktop app's mode.
   let perm = o.perm || st.perm || 'bypassPermissions';
+  perm = PERM_OLD[perm] || perm;
   if (!PERM_LABEL[perm]) perm = 'bypassPermissions';
   setSel($('#replyPerm'), perm);
   $('#replyPerm').classList.toggle('danger', perm === 'bypassPermissions');
   const li = state.chat && state.byId?.get(state.chat.session_id);
   const where = state.newChat ? 'new chat' : li ? folderLabel(li) : baseName(state.chat?.cwd || '');
   $('#replyEnv').innerHTML = `<svg><use href="#i-box"/></svg>${esc(state.newChat ? (state.pcName || 'your PC') : PC())}${where ? ` · ${esc(where)}` : ''}`;
+  if (typeof syncComposerControls === 'function') syncComposerControls();
 }
 for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) {
   $(id).addEventListener('change', () => {
@@ -2027,7 +2034,7 @@ function renderDetails() {
   if (!box || state.sideTab !== 'details') return;
   const c = state.chat;
   if (state.newChat || c?._new) {
-    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permissions under the reply box. Its environment, tasks and files show here once it starts.</p></div>`;
+    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permission mode picked in the message box. Its environment, tasks and files show here once it starts.</p></div>`;
     return;
   }
   if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, tasks, background work and the files it changed.</div>'; return; }
@@ -2047,7 +2054,7 @@ function renderDetails() {
   html += sec('env', 'Environment', esc(e.pc || ''), [
     kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
     kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
-    kv(e.desktop ? 'Permissions (desktop app)' : 'Permissions', e.perm && ({ default: 'Ask permissions', dontAsk: 'Read only' }[e.perm] || PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
+    kv(e.desktop ? 'Permissions (desktop app)' : 'Permissions', e.perm && (PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
     kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
   ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
   const conn = det.connectors || [];
@@ -2113,12 +2120,12 @@ function showNewChat() {
   $('#replyBar').classList.remove('hidden', 'blocked');
   $('#replyBar').classList.add('newMode');
   $('#reply').disabled = false; $('#replyBar .send').disabled = false;
-  $('#reply').placeholder = 'What should Claude work on?';
+  $('#reply').placeholder = 'Describe a task or ask a question';
   $('#replyNotice').classList.add('hidden'); $('#replyBar').dataset.notice = '';
   $('#asMeWrap').classList.add('hidden');
   $('#tabChat').disabled = false;
   setReplyBusy(false);
-  $('#reply').placeholder = 'What should Claude work on?';
+  $('#reply').placeholder = 'Describe a task or ask a question';
   applyChatSettings();
   renderList();
   renderDetails();
@@ -2211,9 +2218,9 @@ $('#autoRefreshDesktop').addEventListener('change', () => ls.set('autoRefreshDes
 state.suggest = null; // { sid, key, text }
 function setReplyPlaceholder() {
   const sug = state.suggest && state.chat && state.suggest.sid === state.chat.session_id && !state.newChat ? state.suggest.text : '';
-  $('#reply').placeholder = state.replyBusy ? `Claude is working on ${PC()}… type to queue your next message`
-    : state.newChat ? 'What should Claude work on?'
-    : sug && !coarse ? `${sug}   ⇥ Tab` : 'Reply to this chat…';
+  // the desktop app's placeholders; while Claude works, what you send waits in the queue above the box
+  $('#reply').placeholder = state.newChat ? 'Describe a task or ask a question'
+    : sug && !coarse && !state.replyBusy ? `${sug}   ⇥ Tab` : 'Type / for commands';
   const chip = $('#replySuggest');
   chip.classList.toggle('hidden', !(sug && coarse && !state.replyBusy && !$('#reply').value));
   chip.textContent = sug ? `↳ ${sug}` : '';
@@ -2350,27 +2357,72 @@ function fmtReset(sec) {
 }
 function renderUsage(u) {
   const ring = $('#usageRing'), pop = $('#usagePop');
-  if (!u || (!u.five_hour && !u.seven_day)) { ring.classList.add('hidden'); return; }
-  state.usage = u;
-  const f = u.five_hour?.utilization ?? 0, w = u.seven_day?.utilization ?? 0;
-  const worst = Math.max(f, w);
+  if (u && (u.five_hour || u.seven_day)) state.usage = u;
+  u = state.usage;
+  const ctx = !state.newChat && state.chat && !state.chat.subagent ? state.chat.context : null;
+  if (!u && !ctx) { ring.classList.add('hidden'); pop.classList.add('hidden'); return; }
+  // The ring shows the 5-hour window; with no plan numbers, how full the context is.
+  const f = u?.five_hour?.utilization ?? 0, w = u?.seven_day?.utilization ?? 0;
+  const fill = u ? f : ctx.used / ctx.window || 0;
+  const worst = u ? Math.max(f, w) : fill;
   const arc = ring.querySelector('.fillArc'), len = 2 * Math.PI * 7.5;
-  arc.style.strokeDasharray = `${(Math.min(1, f) * len).toFixed(2)} ${len.toFixed(2)}`;
+  arc.style.strokeDasharray = `${(Math.min(1, fill) * len).toFixed(2)} ${len.toFixed(2)}`;
   ring.classList.remove('hidden');
   ring.classList.toggle('warn', worst >= 0.75 && worst < 0.9);
-  ring.classList.toggle('crit', worst >= 0.9 || u.status === 'rejected');
+  ring.classList.toggle('crit', worst >= 0.9 || u?.status === 'rejected');
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
-  const row = (label, x) => x ? `<div class="urow"><span>${esc(label)}</span><em>${esc(resetText(x))}</em><b>${pct(x.utilization)}</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div>` : '';
-  const stale = Date.now() - new Date(u.at) > 5 * 60e3;
-  pop.innerHTML = `<div class="utitle">Your usage limits${u.plan ? ' · ' + esc(u.plan) : ''}</div>` + row('5-hour limit', u.five_hour) + row('Weekly · all models', u.seven_day) + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + (stale ? `<div class="uat">As of ${esc(fmtShort(u.at))}</div>` : '');
-  ring.setAttribute('aria-label', `Plan usage: 5-hour ${pct(f)}, weekly ${pct(w)}`);
-  ring.title = '';
+  // Desktop rows: label, bar, "{percent}% used" and when it resets.
+  const row = (label, x) => x ? `<div class="urow"><span>${esc(label)}</span><b>${pct(x.utilization)} used</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div><div class="ureset">${esc(resetText(x))}</div>` : '';
+  const stale = u && Date.now() - new Date(u.at) > 5 * 60e3;
+  pop.innerHTML = (u ? `<div class="utitle">Your usage limits${u.plan ? ' · ' + esc(u.plan) : ''}</div>` + row('5-hour limit', u.five_hour) + row('Weekly · All models', u.seven_day) + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + (stale ? `<div class="uat">As of ${esc(fmtShort(u.at))}</div>` : '')
+    : '<div class="utitle">Plan usage unavailable</div>') + contextCardHTML(ctx);
+  ring.setAttribute('aria-label', 'View usage limits');
+  ring.title = [u ? `Plan ${pct(f)}` : 'Plan usage unavailable', ctx && !ctx.compacted && `Context ${pct(ctx.used / ctx.window)}`].filter(Boolean).join(' · ');
 }
-$('#usageRing').addEventListener('mouseenter', () => $('#usagePop').classList.remove('hidden'));
-$('#usageRing').addEventListener('mouseleave', () => $('#usagePop').classList.add('hidden'));
-$('#usageRing').addEventListener('click', (e) => { e.stopPropagation(); $('#usagePop').classList.toggle('hidden'); });
-document.addEventListener('click', (e) => { if (!e.target.closest('#usagePop, #usageRing')) $('#usagePop').classList.add('hidden'); });
-async function refreshUsage(wait) { try { renderUsage(await api('/api/usage' + (wait ? '?wait=1' : ''))); } catch { /* offline */ } }
+// "34.6k", "1.2M"
+const fmtTokens = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(n >= 1e5 ? 0 : 1)}k` : String(n);
+// Context card: the latest reply's input against the model's window, and room left before Claude Code compacts.
+function contextCardHTML(ctx) {
+  if (!ctx) return '';
+  if (ctx.compacted) return `<div class="ctxCard"><div class="urow"><span>Context</span><b>Compacted</b></div><div class="ctxFoot"><span>The new size shows after Claude's next reply.</span></div><button type="button" class="linkish ctxLink" data-memory>View memory files</button></div>`;
+  const left = ctx.compact_at - ctx.used;
+  const part = (label, n) => `<div class="crow"><span>${esc(label)}</span><b>${fmtTokens(n)}</b></div>`;
+  const busy = !!(state.pending && !state.pending.done) || state.byId?.get(state.chat?.session_id)?.live?.status === 'busy';
+  return `<div class="ctxCard">
+    <div class="urow"><span>Context</span><b>${fmtTokens(ctx.used)} / ${fmtTokens(ctx.window)}</b></div>
+    <div class="ubar ctx"><i style="width:${Math.min(100, (ctx.used / ctx.window) * 100).toFixed(1)}%"></i></div>
+    ${ctx.base ? part('System prompt, tools and memory', ctx.base) + part('Everything else', ctx.used - ctx.base) : ''}
+    <div class="ctxFoot"><span>${left > 20000 ? `${fmtTokens(left)} until auto-compact` : 'Auto-compacts soon'}</span>
+      <button type="button" class="btn small" data-compact ${busy ? 'disabled title="Wait for Claude to finish"' : ''}>Compact</button></div>
+    <button type="button" class="linkish ctxLink" data-memory>View memory files</button>
+  </div>`;
+}
+// Opens on click (stays open) or while hovering the ring.
+state.usageOpen = null; // 'click' | 'hover' | null
+let usageHideTimer = 0;
+function showUsage(how) {
+  clearTimeout(usageHideTimer);
+  if (state.usageOpen === 'click' && how === 'hover') return;
+  state.usageOpen = how;
+  renderUsage();
+  $('#usagePop').classList.remove('hidden');
+  $('#usageRing').setAttribute('aria-expanded', 'true');
+}
+function hideUsage() { state.usageOpen = null; $('#usagePop').classList.add('hidden'); $('#usageRing').setAttribute('aria-expanded', 'false'); }
+$('#usageRing').addEventListener('mouseenter', () => { if (!coarse) showUsage('hover'); });
+for (const el of ['#usageRing', '#usagePop']) $(el).addEventListener('mouseleave', () => { if (state.usageOpen === 'hover') usageHideTimer = setTimeout(hideUsage, 250); });
+$('#usagePop').addEventListener('mouseenter', () => clearTimeout(usageHideTimer));
+$('#usageRing').addEventListener('click', (e) => { e.stopPropagation(); if (state.usageOpen === 'click') hideUsage(); else { showUsage('click'); refreshUsage(); } });
+document.addEventListener('click', (e) => { if (state.usageOpen && !e.target.closest('#usagePop, #usageRing')) hideUsage(); });
+$('#usagePop').addEventListener('click', (e) => {
+  if (e.target.closest('[data-memory]')) { hideUsage(); if (state.chat && !state.newChat) cmdMemory(); return; }
+  if (!e.target.closest('[data-compact]')) return;
+  // Compact goes through the normal send path, like typing /compact.
+  hideUsage();
+  $('#reply').value = '/compact'; autoGrow($('#reply')); updateSendButton();
+  $('#replyBar').requestSubmit();
+});
+async function refreshUsage(wait) { try { renderUsage(await api('/api/usage' + (wait ? '?wait=1' : ''))); } catch { /* offline */ } if (state.usageOpen) $('#usagePop').classList.remove('hidden'); }
 $('#usageRing').addEventListener('mouseenter', () => refreshUsage());
 setInterval(() => { if (document.visibilityState === 'visible') refreshUsage(); }, 60000);
 refreshUsage();
