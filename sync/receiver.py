@@ -10,7 +10,8 @@ exactly `len` raw bytes; each request gets one JSON line back.
   {"op":"put","path":p,"len":k}                + k bytes  (atomic replace)
   {"op":"delete","path":p}
   {"op":"stamp","data":{...}}                  -> writes ROOT/last-sync.json
-  {"op":"jobs"}                                -> {"ok":true,"jobs":[...],"stops":[ids]}
+  {"op":"jobs"}                                -> {"ok":true,"jobs":[...],"stops":[ids],
+                                                   "answers":[{"job","id","decision"}]}
   {"op":"event","job":id,"len":k}              + k bytes appended to BRIDGE/events/<id>.jsonl
 
 Paths are relative to ROOT and confined to it. BRIDGE (argv[2]) is where the
@@ -25,6 +26,7 @@ ROOT = os.path.realpath(sys.argv[1] if len(sys.argv) > 1 else "/opt/chatlens/syn
 BRIDGE = os.path.realpath(sys.argv[2] if len(sys.argv) > 2 else "/opt/chatlens/bridge")
 SAFE = re.compile(r"^[A-Za-z0-9._ \-/]+$")
 JOB_ID = re.compile(r"^[A-Za-z0-9\-]{8,64}$")
+REQ_ID = re.compile(r"^[0-9a-f]{6,32}$")
 inp = sys.stdin.buffer
 out = sys.stdout
 
@@ -109,7 +111,7 @@ def main():
             elif op == "jobs":
                 jobs_dir = os.path.join(BRIDGE, "jobs")
                 os.makedirs(jobs_dir, exist_ok=True)
-                jobs, stops = [], []
+                jobs, stops, answers = [], [], []
                 for n in sorted(os.listdir(jobs_dir)):
                     p = os.path.join(jobs_dir, n)
                     if n.endswith(".json") and JOB_ID.match(n[:-5]):
@@ -123,6 +125,21 @@ def main():
                             os.replace(p, p[:-5] + ".taken")  # hand each job out once
                         except (OSError, ValueError):
                             pass
+                    elif n.endswith(".answer"):
+                        # your answer to a card in a running reply (<job>.<request>.answer)
+                        jid, _, rid = n[:-7].partition(".")
+                        if not (JOB_ID.match(jid) and REQ_ID.match(rid)):
+                            continue
+                        try:
+                            with open(os.path.join(jobs_dir, jid + ".taken")) as f:
+                                owner = json.load(f).get("pcId")
+                            with open(p) as f:
+                                decision = json.load(f)
+                        except (OSError, ValueError):
+                            continue
+                        if owner in (None, "default"):
+                            answers.append({"job": jid, "id": rid, "decision": decision})
+                            os.remove(p)
                     elif n.endswith(".stop") and JOB_ID.match(n[:-5]):
                         try:
                             with open(os.path.join(jobs_dir, n[:-5] + ".taken")) as f:
@@ -132,7 +149,7 @@ def main():
                         if owner in (None, "default"):
                             stops.append(n[:-5])
                             os.remove(p)
-                reply({"ok": True, "jobs": jobs, "stops": stops})
+                reply({"ok": True, "jobs": jobs, "stops": stops, "answers": answers})
             elif op == "event":
                 if not JOB_ID.match(str(req.get("job", ""))):
                     raise ValueError("bad job id")
