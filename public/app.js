@@ -2520,7 +2520,8 @@ function drawPrompts() {
   const p = state.pending, t = $('#transcript');
   const open = p && !p.done && state.chat?.session_id === p.sessionId ? (p.reply.prompts || []) : [];
   let dock = $('#promptDock');
-  if (!open.length) { dock?.remove(); return; }
+  const hint = () => { if (typeof busyHint === 'function') busyHint(); }; // the hint under the box says what Esc does now
+  if (!open.length) { if (dock) { dock.remove(); hint(); } return; }
   const key = open[0].id + '+' + (open.length - 1);
   if (dock?.dataset.key === key) return;
   if (!dock) { dock = document.createElement('div'); dock.id = 'promptDock'; dock.className = 'entry assistant'; t.appendChild(dock); }
@@ -2529,6 +2530,7 @@ function drawPrompts() {
   if (same) { const n = dock.querySelector('.decNote.more'); if (n) { n.textContent = `${open.length - 1} more waiting`; n.classList.toggle('hidden', open.length < 2); } return; } // only the queue count changed
   dock.innerHTML = promptCardHTML(open[0], open.length - 1);
   syncPromptButtons(dock.querySelector('.promptCard'));
+  hint();
   t.scrollTop = t.scrollHeight;
 }
 async function answerPrompt(card, decision) {
