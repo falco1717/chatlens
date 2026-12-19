@@ -2454,6 +2454,8 @@ function beginRewind(e, kind, files) {
     : `<b>Rewound to before this message.</b> Your next message continues from here and replaces what's dimmed.
        <button type="button" class="linkish" data-rewind-files-too title="Put the files Claude changed back the way they were at this message (can't be undone)">Put files back too</button>
        <button type="button" class="linkish" data-rewind-cancel>Undo</button>`;
+  bar.insertAdjacentHTML('beforeend', `<button type="button" class="noticeX" data-rewind-cancel aria-label="Close" title="Close (${kind === 'edit' ? 'stop editing' : 'undo the rewind'})"><svg><use href="#i-close"/></svg></button>`);
+  bar.classList.add('closable');
   bar.classList.remove('hidden');
   $('#reply').value = e.text || ''; autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
   $('#reply').focus();
