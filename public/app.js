@@ -60,6 +60,7 @@ async function loadChats() {
   state.chats = r.items;
   state.chatsLoaded = true;
   state.byId = new Map(r.items.map((c) => [c.session_id, c]));
+  noticeLive(new Map(r.items.filter((c) => c.live).map((c) => [c.session_id, c.live])));
   // Keep the list scroll position across refreshes.
   const list = $('#chatList'), top = list.scrollTop;
   renderList();
@@ -116,7 +117,7 @@ function desktopListHTML(items, activeId) {
     const prs = c.prs?.length ? `<span class="prs" title="${esc(c.prs.map((p) => `${p.repo}#${p.n} ${(p.state || '').toLowerCase()}`).join('\n'))}"><svg><use href="#i-pr"/></svg>${c.prs.length}</span>` : '';
     const key = child ? '' : (++n <= 9 ? `<span class="key">${n}</span>` : '');
     return `<div class="item drow ${child ? 'child' : ''} ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" ${key ? `data-key="${n}"` : ''} title="${esc(c.title)}\n${esc(fmtDate(lastAt(c)))}">
-        <span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show ${ks.length} fork${ks.length > 1 ? 's' : ''}"><svg><use href="#i-down"/></svg></button>` : ''}${prs}<span class="fill"></span>${c.live?.status === 'busy' ? '<i class="spin" title="Working now"></i>' : ''}${key}
+        <span class="t">${esc(c.title)}</span>${ks.length ? `<button class="kids ${open ? 'open' : ''}" data-kids="${c.session_id}" aria-label="Show ${ks.length} fork${ks.length > 1 ? 's' : ''}"><svg><use href="#i-down"/></svg></button>` : ''}${prs}<span class="fill"></span>${udot(c.session_id)}${c.live?.status === 'busy' ? '<i class="spin" title="Working now"></i>' : ''}${key}
       </div>` + (open ? ks.map((k) => row(k, true)).join('') : '');
   };
   state.closedFolders ||= new Set(JSON.parse(localStorage.getItem('closedFolders') || '[]'));
@@ -170,7 +171,7 @@ function renderList() {
   let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
-      <div class="t">${c.live ? liveDot(c.live) : ''}${esc(c.title)}</div>
+      <div class="t">${udot(c.session_id)}${c.live ? liveDot(c.live) : ''}${esc(c.title)}</div>
       <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
   // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
@@ -682,6 +683,7 @@ function renderHeader() {
   setReplyPlaceholder();
   suggestSoon();
   focusAssistantOnChat();
+  markSeen(c.session_id);
   scheduleTail(true);
   $('#chatHeader').classList.remove('tools-open'); $('#btnTools').setAttribute('aria-expanded', 'false');
 }
@@ -1329,7 +1331,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
       // Ultracode is a Claude Code setting (the "ultracode" word in a message does nothing in a turn run from here).
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, rewind_at: rw?.at, restore_files_at: rw?.files ? rw.uuid : undefined, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, fast: fastOn() || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, rewind_at: rw?.at, restore_files_at: rw?.files ? rw.uuid : undefined, attachments: files.map((f) => f.id) }),
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
@@ -1399,6 +1401,7 @@ function finishPending(p = state.pending) {
   p.reply._live = false;
   p.reply.tools.forEach((t) => (t.done = true));
   if (p.queued?.length) return advanceQueue(p); // a message you sent meanwhile goes in now
+  turnFinished(p);
   // Swap in the real entries once the chat's transcript has them (an error stays until the next send).
   p.relayed = !p.reply.error && !!p.reply.relay?.ok;
   p.waitUntil = p.reply.error ? Infinity : Date.now() + (p.relayed ? 10 * 60e3 : 20000);
@@ -1652,6 +1655,7 @@ function applyEvent(conv, reply, ev, d, status = setStatus) {
   else if (ev === 'tool_result') { const t = reply.tools.find((x) => x.id === d.id); if (t) Object.assign(t, { preview: d.preview, is_error: d.is_error, length: d.length, done: true }); }
   else if (ev === 'status') status(d.text);
   else if (ev === 'relay') { reply.relay = d; if (d.ok) status(d.status === 'busy' ? 'Delivered. Claude in the desktop app is finishing something first…' : 'Delivered to the desktop app. Claude is answering there…'); }
+  else if (ev === 'fast') fastResult(d);
   else if (ev === 'done') { reply.cost_usd = d.cost_usd; reply.duration_ms = d.duration_ms; if (d.error) reply.error = d.error; }
   else if (ev === 'error') reply.error = d.message;
 }
@@ -1714,6 +1718,7 @@ async function follow(conv, reply, firstResponse, hooks) {
     if (seq != null) last = seq;
     if (ev === 'end') { ended = true; return; }
     applyEvent(conv, reply, ev, d, hooks.status);
+    if (/^(chatlens_)?permission_request$/.test(ev) && conv.sessionId) permissionAsked(conv.sessionId, d); // Claude needs your OK to use a tool
     if (ev === 'conversation') { if (!hooks.inline) { if (state.streaming) state.streaming.convId = d.id; ls.set('conv', d.id); } hooks.onConversation?.(d.id); }
     hooks.update();
   };
@@ -1849,7 +1854,8 @@ async function pollStatus() {
   if (saved && state.convs.some((c) => c.id === saved)) await openConversation(saved); else renderMessages();
   route();
   // Pick up new chats and live status; quick while the page is in view.
-  setInterval(() => { if (document.visibilityState === 'visible') loadChats().catch(() => {}); }, 6000);
+  // While the tab is hidden, a lighter poll still notices replies finishing (for notifications).
+  setInterval(() => { if (document.visibilityState === 'visible') loadChats().catch(() => {}); else if (notifyWanted()) pollLive(); }, 6000);
 })();
 
 // ---------------- Settings: Claude account ----------------
@@ -2286,17 +2292,54 @@ function applyChatSettings() {
   if (!PERM_LABEL[perm]) perm = 'bypassPermissions';
   setSel($('#replyPerm'), perm);
   $('#replyPerm').classList.toggle('danger', perm === 'bypassPermissions');
+  state.fastPicked = !!(o.fast ?? st.fast);
+  drawFast();
   const li = state.chat && state.byId?.get(state.chat.session_id);
   const where = state.newChat ? 'new chat' : li ? folderLabel(li) : baseName(state.chat?.cwd || '');
   $('#replyEnv').innerHTML = `<svg><use href="#i-box"/></svg>${esc(state.newChat ? (state.pcName || 'your PC') : PC())}${where ? ` · ${esc(where)}` : ''}`;
 }
-for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) {
-  $(id).addEventListener('change', () => {
-    const key = optsKey();
-    if (key) state.chatOpts.set(key, { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value });
-    if (key && key !== '__new') saveChatSettings(key);
-    $('#replyPerm').classList.toggle('danger', $('#replyPerm').value === 'bypassPermissions');
-  });
+function chatOptsChanged() {
+  const key = optsKey();
+  if (key) state.chatOpts.set(key, { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value, fast: !!state.fastPicked });
+  if (key && key !== '__new') saveChatSettings(key);
+  $('#replyPerm').classList.toggle('danger', $('#replyPerm').value === 'bypassPermissions');
+  drawFast();
+}
+for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) $(id).addEventListener('change', chatOptsChanged);
+
+// ---- Fast mode (/fast in Claude Code): faster output on Opus, charged at a higher rate ----
+// Claude Code's own wording for why it can't run.
+const FAST_WHY = {
+  free: 'Fast mode requires a paid subscription', preference: 'Fast mode has been disabled by your organization',
+  extra_usage_disabled: 'Fast mode requires usage credits', network_error: 'Fast mode unavailable due to network connectivity issues',
+  not_first_party: 'Fast mode is only available when using the Anthropic API directly', disabled_by_env: 'Fast mode is not available',
+  unknown: 'Fast mode is currently unavailable',
+};
+const fastModel = (m) => /opus-(4-8|5)|^opus(\[1m\])?$/i.test(String(m || ''));
+// Why the PC's Claude login can't use Fast mode (from its last answer), or null.
+const fastBlocked = () => (state.fastInfo?.state === 'off' && FAST_WHY[state.fastInfo.reason]) || null;
+const fastOn = () => !!state.fastPicked && fastModel($('#replyModel').value) && !fastBlocked();
+function drawFast() {
+  const b = $('#replyFast');
+  const blocked = fastBlocked(), model = fastModel($('#replyModel').value);
+  b.disabled = !!blocked || !model;
+  b.setAttribute('aria-pressed', String(fastOn()));
+  b.title = blocked ? `${blocked}.` : !model ? "Fast mode isn't available for this model."
+    : `Fast mode ${fastOn() ? "on" : "off"} (Ctrl+Alt+F). Significantly faster output at the same model quality. Charged at a higher rate from your usage credits.`;
+}
+$('#replyFast').addEventListener('click', () => { state.fastPicked = !state.fastPicked; chatOptsChanged(); });
+// Ctrl+Alt+F, the desktop app's shortcut
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyF' && !$('#replyBar').classList.contains('hidden') && !$('#replyFast').disabled) { e.preventDefault(); $('#replyFast').click(); }
+});
+// What Claude Code said when a reply asked for Fast mode.
+function fastResult(d) {
+  if (!d?.state || d.reason === 'sdk_opt_in_required') return;
+  state.fastInfo = { ...d, at: new Date().toISOString() };
+  drawFast();
+  if (!state.pending || state.pending.done) return; // the reply is in a chat you're not looking at
+  if (d.state === 'cooldown') replyNotice('Fast mode is paused after hitting its rate limit, so this reply runs at standard speed.', true);
+  else if (d.state !== 'on') replyNotice(`${esc(FAST_WHY[d.reason] || 'Fast mode is off')}. This reply runs at standard speed.`, true);
 }
 
 // ---------------- talk to type ----------------
@@ -2617,7 +2660,7 @@ document.querySelectorAll('.sideTabs [data-side="assistant"]').forEach((b) => b.
 
 // Remember ChatLens's reply settings for a chat on the server, so every device agrees.
 function saveChatSettings(sid) {
-  const body = { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value };
+  const body = { model: $('#replyModel').value, effort: $('#replyEffort').value, perm: $('#replyPerm').value, fast: !!state.fastPicked };
   api(`/api/chat/${sid}/settings`, { method: 'PUT', body: JSON.stringify(body) }).then(() => {
     if (state.chat?.session_id === sid && state.chat.settings) Object.assign(state.chat.settings, body);
   }).catch(() => {});
@@ -2636,7 +2679,7 @@ async function queueSend(p, text) {
   try {
     r = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, conversation_id: p.conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: p.conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, fast: fastOn() || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), attachments: files.map((f) => f.id) }),
     });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   } catch (err) { $('#reply').value = text; autoGrow($('#reply')); updateSendButton(); return replyNotice(`Could not send: ${esc(err.message)}`); }
@@ -2701,6 +2744,7 @@ function fmtReset(sec) {
 }
 function renderUsage(u) {
   const ring = $('#usageRing'), pop = $('#usagePop');
+  if (u?.fast) { state.fastInfo = u.fast; drawFast(); }
   if (!u || (!u.five_hour && !u.seven_day)) { ring.classList.add('hidden'); return; }
   state.usage = u;
   const f = u.five_hour?.utilization ?? 0, w = u.seven_day?.utilization ?? 0;
@@ -3037,3 +3081,236 @@ async function undoFileRestore(token) {
   } catch (err) { replyNotice('<b>Couldn\'t undo the files.</b> ' + esc(err.message), true); return false; }
 }
 document.addEventListener('click', (ev) => { const b = ev.target.closest('#cmdCard [data-cmd]'); if (b) { $('#cmdCard').classList.add('hidden'); pickSlash(b.dataset.cmd); } });
+
+// ---------------- notifications (like the desktop app's) ----------------
+// For chats you aren't looking at: a reply finished, or Claude needs you (a question or a
+// permission request), in replies sent from here or running in the desktop app. Badge: a count
+// in the tab title. Banners: the browser's notifications, once switched on in Settings (only
+// then does the browser ask for permission).
+const NOTIFY_DEFAULT = { permission: 'banner', question: 'banner', idle: 'banner' };
+const notifyLevel = (kind) => ({ ...NOTIFY_DEFAULT, ...ls.get('notifyLevels', {}) })[kind];
+const notifyWanted = () => Object.keys(NOTIFY_DEFAULT).some((k) => notifyLevel(k) !== 'off');
+const canBanner = () => 'Notification' in window && Notification.permission === 'granted' && ls.get('notifyBanners', false);
+state.unseen = new Set(); // chats with a finished reply you haven't opened since
+state.needsYou = new Map(); // chat -> 'question' | 'permission'
+const notified = new Map(); // what was announced -> when (a reply from here is seen twice: its stream and its live status)
+const endedOnQuestion = new Map(); // chat -> when a reply from here ended on a question
+// Like the app: nothing for the chat that's on screen with the window focused.
+const lookingAt = (sid) => document.visibilityState === 'visible' && document.hasFocus() && !state.newChat && state.chat?.session_id === sid;
+const openNotes = new Map(); // chat -> banners still showing (closed once you look at the chat)
+const udot = (sid) => (state.needsYou?.has(sid) ? '<i class="udot wait" title="Needs your input"></i>' : state.unseen?.has(sid) ? '<i class="udot" title="New reply"></i>' : '');
+function drawBadge() {
+  const n = new Set([...state.unseen, ...state.needsYou.keys()]).size;
+  document.title = n ? `(${n}) ChatLens` : 'ChatLens';
+}
+function notify(kind, sid, body, key = sid) {
+  const level = notifyLevel(kind);
+  if (!sid || !level || level === 'off' || lookingAt(sid)) return;
+  const k = `${kind}:${key}`;
+  if (Date.now() - (notified.get(k) || 0) < 60e3) return;
+  notified.set(k, Date.now());
+  if (kind === 'idle') state.unseen.add(sid); else state.needsYou.set(sid, kind);
+  drawBadge(); renderList();
+  if (level !== 'banner' || !canBanner()) return;
+  // Like the app: the chat's title (a permission request: "<project> · <chat title>"), and what happened.
+  const li = state.byId?.get(sid);
+  const chatName = li?.title || (state.chat?.session_id === sid ? state.chat.title : '');
+  const title = kind === 'permission' ? [li && folderLabel(li), chatName].filter(Boolean).join(' · ') : chatName;
+  try {
+    // A newer notice for the same chat replaces the older one (same tag); a finished task arrives quietly.
+    const n = new Notification(title || 'Claude Code', { body, tag: kind === 'idle' ? `chatlens-idle-${sid}` : `chatlens-${kind}-${key}`, silent: kind === 'idle' || ls.get('notifySound', 'system') === 'none' });
+    n.onclick = () => { window.focus(); n.close(); location.hash = `#/chat/${sid}`; };
+    openNotes.set(sid, [...(openNotes.get(sid) || []), n].slice(-5));
+  } catch { /* this browser only shows notifications from a service worker */ }
+}
+// Opening a chat (with the tab in view) clears its badge.
+function markSeen(sid) {
+  if (!sid || document.visibilityState !== 'visible') return;
+  const had = state.unseen.delete(sid);
+  closeNotes(sid);
+  if (state.needsYou.delete(sid) || had) { drawBadge(); renderList(); }
+}
+function closeNotes(sid) { for (const n of openNotes.get(sid) || []) n.close?.(); openNotes.delete(sid); }
+document.addEventListener('visibilitychange', () => { if (!state.newChat) markSeen(state.chat?.session_id); });
+
+const firstQuestion = (input) => { try { return (typeof input === 'string' ? JSON.parse(input) : input)?.questions?.[0]?.question || ''; } catch { return ''; } };
+// A reply sent from ChatLens ended (not relayed: the desktop app's own reply is noticed through its live status).
+function turnFinished(p) {
+  const r = p.reply;
+  if (r.relay?.ok || r.error === 'Stopped.') return;
+  const ask = r.tools.find((t) => t.name === 'AskUserQuestion');
+  if (ask) { endedOnQuestion.set(p.sessionId, Date.now()); return notify('question', p.sessionId, firstQuestion(ask.input) || 'Claude is asking you a question', ask.id); }
+  notify('idle', p.sessionId, r.error ? `Claude hit an error: ${String(r.error).slice(0, 180)}` : 'Claude finished a task');
+}
+// "Allow Claude to run npm test?", in the desktop app's words.
+const PERM_VERB = { Bash: 'run', PowerShell: 'run', Read: 'read', Write: 'write', Edit: 'edit', NotebookEdit: 'edit', Glob: 'search', Grep: 'search', Task: 'run task', WebFetch: 'fetch', WebSearch: 'search' };
+function permissionText(tool, input = {}, what = '') {
+  const detail = String(what || input.command || input.file_path || input.path || input.pattern || input.url || input.query || input.description || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (PERM_VERB[tool]) return `Allow Claude to ${PERM_VERB[tool]}${detail ? ' ' + detail : ''}?`;
+  return `Allow Claude to use ${tool ? toolName(tool) : 'a tool'}${detail ? ': ' + detail : ''}?`;
+}
+function permissionAsked(sid, d = {}) {
+  const tool = d.tool_name || d.toolName || d.tool || d.name || '';
+  let input = d.input || d.tool_input || {};
+  if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = {}; } }
+  notify('permission', sid, permissionText(tool, input, d.description), d.request_id || d.requestId || d.id || tool + JSON.stringify(input).slice(0, 100));
+}
+// Claude Code says what an open prompt waits for, e.g. "approve Bash: npm test" or "input needed".
+function waitingNotice(sid, what) {
+  const m = /^approve ([A-Z]\w*|mcp__\S+?)(?::\s*([\s\S]*))?$/.exec(what || '');
+  if (m) return notify('permission', sid, permissionText(m[1], {}, m[2]), what);
+  if (/^approve /.test(what || '')) return notify('permission', sid, `Claude is waiting for you to ${what}.`, what);
+  notify('question', sid, 'Claude needs your input', what || 'waiting');
+}
+// Live status of running chats (from the chat list, or the lighter poll while the tab is hidden):
+// a chat that was working and now isn't has finished; a new question or prompt needs you.
+function noticeLive(live) {
+  const prev = state.liveSeen;
+  state.liveSeen = live;
+  if (!prev) return; // first look: nothing has changed yet
+  let cleared = false;
+  for (const [sid, l] of live) {
+    const was = prev.get(sid);
+    if (l.asking && l.asking.id !== was?.asking?.id) notify('question', sid, l.asking.text || 'Claude is asking you a question', l.asking.id);
+    if (l.status === 'waiting' && (was?.status !== 'waiting' || was.waiting_for !== l.waiting_for)) waitingNotice(sid, l.waiting_for);
+    if (!l.asking && l.status !== 'waiting' && (was?.asking || was?.status === 'waiting') && state.needsYou.delete(sid)) { cleared = true; closeNotes(sid); } // answered
+  }
+  for (const [sid, was] of prev) {
+    const l = live.get(sid);
+    if (!(was.status === 'busy' || was.status === 'waiting') || (l && l.status !== 'idle') || l?.asking) continue;
+    // It stopped on an open question (or a reply from here just ended on one): that was the announcement.
+    if (was.asking || Date.now() - (endedOnQuestion.get(sid) || 0) < 60e3) continue;
+    if (state.needsYou.delete(sid)) cleared = true;
+    notify('idle', sid, 'Claude finished a task');
+  }
+  if (cleared) { drawBadge(); renderList(); }
+}
+async function pollLive() {
+  try {
+    const r = await api('/api/live?brief=1');
+    noticeLive(new Map(r.sessions.map((x) => [x.session_id, x])));
+  } catch { /* offline */ }
+}
+
+// Settings → Notifications
+function drawNotifySettings() {
+  document.querySelectorAll('[data-notify]').forEach((s) => { s.value = notifyLevel(s.dataset.notify); });
+  $('#notifySound').value = ls.get('notifySound', 'system');
+  const ok = 'Notification' in window;
+  $('#notifyBanners').disabled = !ok;
+  $('#notifyBanners').checked = canBanner();
+  $('#notifyPermMsg').textContent = !ok ? "This browser can't show notifications from web pages (on a phone, add ChatLens to the home screen first)."
+    : Notification.permission === 'denied' ? 'The browser is blocking notifications from ChatLens. Allow them in its site settings (left of the address bar), then switch this on.'
+    : ls.get('notifyBanners', false) && Notification.permission !== 'granted' ? 'Switch this on again to let the browser show them.' : '';
+}
+$('#notifyBanners').addEventListener('change', async (e) => {
+  if (!e.target.checked) { ls.set('notifyBanners', false); return drawNotifySettings(); }
+  let perm = Notification.permission;
+  if (perm === 'default') { try { perm = await Notification.requestPermission(); } catch { perm = 'denied'; } }
+  ls.set('notifyBanners', perm === 'granted');
+  drawNotifySettings();
+});
+document.querySelectorAll('[data-notify]').forEach((s) => s.addEventListener('change', () => {
+  ls.set('notifyLevels', { ...ls.get('notifyLevels', {}), [s.dataset.notify]: s.value });
+  if (s.value === 'off') {
+    if (s.dataset.notify === 'idle') state.unseen.clear();
+    else for (const [sid, k] of state.needsYou) if (k === s.dataset.notify) state.needsYou.delete(sid);
+    drawBadge(); renderList();
+  }
+}));
+$('#notifySound').addEventListener('change', (e) => ls.set('notifySound', e.target.value));
+document.querySelectorAll('.openSettings').forEach((b) => b.addEventListener('click', drawNotifySettings));
+drawNotifySettings();
+
+// ---------------- @-mentions: files in the chat's folder ----------------
+// Like Claude Code: type @ and pick a file or folder; the message gets @path (relative to the
+// chat's folder) and Claude reads it. The list comes from the chat's PC: git's files when the
+// folder is a repo (new files too, not ignored ones), else the folder itself.
+const mention = { items: [], sel: 0, q: null, src: null, timer: 0, seq: 0, cache: new Map(), dismissed: null };
+function mentionAt() {
+  const ta = $('#reply');
+  if (ta.selectionStart !== ta.selectionEnd) return null;
+  const before = ta.value.slice(0, ta.selectionStart);
+  const m = /(^|\s)@("?)([^\s"]*)$/.exec(before);
+  return m ? { start: before.length - m[3].length - m[2].length - 1, q: m[3] } : null;
+}
+// Which folder to list: the open chat's, or the one picked for a new chat.
+function mentionSource() {
+  if (state.newChat) {
+    const sel = $('#ncFolder');
+    if (!sel) return null;
+    if (sel.value === 'other') { const cwd = $('#ncOther').value.trim(); return cwd ? `cwd=${encodeURIComponent(cwd)}` : null; }
+    try { const [pc, cwd] = JSON.parse(sel.value); return `cwd=${encodeURIComponent(cwd)}&pc=${encodeURIComponent(pc || '')}`; } catch { return null; }
+  }
+  const c = state.chat;
+  if (!c || c.subagent) return null;
+  if (state.byId?.has(c.session_id) && !c._new) return `session=${c.session_id}`;
+  return c.cwd ? `cwd=${encodeURIComponent(c.cwd)}&pc=${encodeURIComponent(pcOf(c.session_id))}` : null;
+}
+function closeMention() { $('#mentionMenu')?.remove(); mention.q = null; clearTimeout(mention.timer); }
+function mentionInput() {
+  const at = mentionAt();
+  const src = at && mentionSource();
+  if (!at) mention.dismissed = null;
+  if (!at || !src || mention.dismissed === at.start) return closeMention();
+  if (mention.q === at.q && mention.src === src && $('#mentionMenu')) return;
+  mention.q = at.q; mention.src = src; mention.sel = 0;
+  const key = src + '|' + at.q.toLowerCase();
+  if (mention.cache.has(key)) { mention.items = mention.cache.get(key); return drawMention(); }
+  // Until the PC answers: what's already listed that still matches (never a stale pick), else "Searching".
+  const still = Array.isArray(mention.items) ? mention.items.filter((f) => f.path.toLowerCase().includes(at.q.toLowerCase())) : [];
+  mention.items = still.length ? still : null;
+  drawMention();
+  clearTimeout(mention.timer);
+  mention.timer = setTimeout(async () => {
+    const seq = ++mention.seq;
+    let items;
+    try { items = (await api(`/api/files?${src}&q=${encodeURIComponent(at.q)}`)).files; } catch (e) { items = { error: e.message }; }
+    if (Array.isArray(items)) { mention.cache.set(key, items); if (mention.cache.size > 200) mention.cache.delete(mention.cache.keys().next().value); }
+    if (seq !== mention.seq || mention.q !== at.q || mention.src !== src) return; // typed more meanwhile
+    mention.items = items;
+    drawMention();
+  }, 150);
+}
+function drawMention() {
+  let m = $('#mentionMenu');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'mentionMenu'; m.className = 'slashMenu mentionMenu'; m.setAttribute('role', 'listbox');
+    m.addEventListener('mousedown', (e) => e.preventDefault()); // keep the cursor in the box
+    $('#replyBar .composerBox').before(m);
+  }
+  const it = mention.items;
+  if (!Array.isArray(it)) { m.innerHTML = `<div class="mmEmpty">${it?.error ? esc(it.error) : 'Searching files…'}</div>`; return; }
+  if (!it.length) { m.innerHTML = '<div class="mmEmpty">No matching files.</div>'; return; }
+  mention.sel = Math.min(mention.sel, it.length - 1);
+  m.innerHTML = it.map((f, k) => {
+    const name = baseName(f.path.replace(/\/$/, '')) + (f.dir ? '/' : '');
+    return `<button type="button" role="option" class="${k === mention.sel ? 'on' : ''}" data-mention="${k}"><b>${esc(name)}</b><span>${esc(f.path.slice(0, f.path.length - name.length))}</span></button>`;
+  }).join('');
+  m.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+}
+// A folder stays open for its contents ("@src/" lists what's in src); a file ends with a space.
+function pickMention(f) {
+  const ta = $('#reply'), at = mentionAt();
+  if (!at || !f) return closeMention();
+  const quoted = /\s/.test(f.path);
+  ta.setRangeText('@' + (quoted ? `"${f.path}"` : f.path) + (f.dir && !quoted ? '' : ' '), at.start, ta.selectionStart, 'end');
+  autoGrow(ta); updateSendButton(); ta.focus();
+  if (f.dir && !quoted) mentionInput(); else closeMention();
+}
+$('#reply').addEventListener('input', mentionInput);
+$('#reply').addEventListener('click', mentionInput);
+$('#reply').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('#reply')) closeMention(); }, 150));
+$('#reply').addEventListener('keydown', (ev) => {
+  if (!$('#mentionMenu')) return;
+  const it = Array.isArray(mention.items) ? mention.items : [];
+  if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); mention.dismissed = mentionAt()?.start ?? null; closeMention(); return; }
+  // Still searching: Enter waits for the list instead of sending the half-typed @name.
+  if (mention.items === null && ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab')) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+  if (!it.length) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); mention.sel = (mention.sel + (ev.key === 'ArrowDown' ? 1 : it.length - 1)) % it.length; drawMention(); }
+  else if ((ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) || ev.key === 'Tab') { ev.preventDefault(); ev.stopImmediatePropagation(); pickMention(it[mention.sel]); }
+}, true);
+document.addEventListener('click', (ev) => { const b = ev.target.closest('#mentionMenu [data-mention]'); if (b) pickMention(mention.items?.[Number(b.dataset.mention)]); });
+window.addEventListener('hashchange', closeMention);
