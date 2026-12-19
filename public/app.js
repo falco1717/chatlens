@@ -264,6 +264,7 @@ async function openChat(id, sub, index) {
     renderMore(index != null ? index + 40 : total);
     addLoadEarlier();
     renderList();
+    loadChapterEdits(state.chat);
   }
   if (index != null) jumpTo(index);
   else scrollToBottom();
@@ -286,16 +287,26 @@ const CHAPTER_TOOLS = new Set(['mcp__ccd_session__mark_chapter', 'MarkChapter'])
 const isChapterTool = (t) => CHAPTER_TOOLS.has(t.name);
 // Titles sometimes arrive HTML-escaped ("Packaging &amp; docs").
 const unEntity = (s) => (typeof s === 'string' ? s.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k])).trim() : '');
+// Your changes on top (kept by ChatLens per chat): messages you pinned, renamed and hidden chapters.
+const NO_CH_EDITS = { pins: [], renames: {}, hidden: [] };
+const chEdits = () => state.chat?._chapters || NO_CH_EDITS;
 function chaptersOf(e) {
-  if (e.role !== 'assistant' || e.dead) return [];
+  if (!e || e.dead) return [];
+  const ed = chEdits();
+  if (e.role === 'user' && e.uuid) {
+    const pin = ed.pins.find((p) => p.uuid === e.uuid);
+    return pin ? [{ id: 'u-' + e.uuid, i: e.i, title: ed.renames['u-' + e.uuid] || pin.title, user: true }] : [];
+  }
+  if (e.role !== 'assistant') return [];
   return (e.tools || []).filter(isChapterTool).map((t) => {
-    try { const x = JSON.parse(t.input); return { id: t.id, i: e.i, title: unEntity(x.title), summary: unEntity(x.summary) }; } catch { return null; }
-  }).filter((c) => c?.title);
+    try { const x = JSON.parse(t.input); return { id: t.id, i: e.i, title: ed.renames[t.id] || unEntity(x.title), summary: unEntity(x.summary) }; } catch { return null; }
+  }).filter((c) => c?.title && !ed.hidden.includes(c.id));
 }
+const chapterH3 = (c, prefix) => `<h3${prefix === 'e' ? ` id="ch-${esc(c.id)}"` : ''} data-ch-id="${esc(c.id)}" title="${esc(c.summary || c.title)}">${esc(c.title)}</h3>`;
 const actTools = (e) => (e.tools || []).filter((t) => !t.q && !isPlanTool(t) && !isChapterTool(t) && !isCardTool(t));
 function buildEntry(e, prefix = 'e', sid = '') {
   const frag = document.createDocumentFragment();
-  if (e.dead) return frag; // replaced by an edit or rewind
+  if (!e || e.dead) return frag; // replaced by an edit or rewind
   const div = document.createElement('div');
   div.className = `entry ${e.role}${e.meta ? ' meta' : ''}${e.sidechain ? ' sidechain' : ''}${e.from ? ' relayed' : ''}`;
   div.id = prefix + e.i;
@@ -310,8 +321,8 @@ function buildEntry(e, prefix = 'e', sid = '') {
   if (e.role === 'assistant') {
     const tools = actTools(e);
     // Only thinking in it: shown in the Thinking and Verbose views.
-    if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard, .think')) div.classList.add('hidden');
-    else if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard') && !showThinking()) div.classList.add('hidden');
+    if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard, .statusRow, .think')) div.classList.add('hidden');
+    else if (!div.querySelector('.body > *, .decCard, .planCard, .err, .turnErr, .sessCard, .statusRow') && !showThinking()) div.classList.add('hidden');
     frag.append(div);
     // Chapter marks come after the words of their message, as headings of their own.
     const chs = chaptersOf(e);
@@ -319,7 +330,7 @@ function buildEntry(e, prefix = 'e', sid = '') {
       const ch = document.createElement('div');
       ch.className = 'chapter';
       ch.id = prefix + e.i + 'c';
-      ch.innerHTML = chs.map((c) => `<h3${prefix === 'e' ? ` id="ch-${esc(c.id)}"` : ''} title="${esc(c.summary || c.title)}">${esc(c.title)}</h3>`).join('');
+      ch.innerHTML = chs.map((c) => chapterH3(c, prefix)).join('');
       frag.append(ch);
     }
     if (tools.length) {
@@ -333,6 +344,15 @@ function buildEntry(e, prefix = 'e', sid = '') {
       frag.append(act);
     }
     return frag;
+  }
+  // A message you pinned as a chapter: its heading comes just before it.
+  const uch = e.role === 'user' && prefix === 'e' ? chaptersOf(e) : [];
+  if (uch.length) {
+    const ch = document.createElement('div');
+    ch.className = 'chapter userCh';
+    ch.id = prefix + e.i + 'c';
+    ch.innerHTML = chapterH3(uch[0], prefix);
+    frag.append(ch);
   }
   frag.append(div);
   return frag;
@@ -391,6 +411,7 @@ function rollupKind(name) {
   if (/^(AskUserQuestion|ExitPlanMode|EnterPlanMode)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
   return 'other';
 }
+const STOPPED = { cmd: 'Stopped running the command', read: 'Stopped reading file' };
 // calls: [name, label, push, description][]; resultEls: the tool-result elements of the stretch.
 function activityLabel(calls, resultEls = []) {
   const n = new Map(), others = new Map();
@@ -406,9 +427,16 @@ function activityLabel(calls, resultEls = []) {
   let s = phrases.slice(0, 3).join(', ');
   if (!s && otherCount) { s = others.size === 1 ? `Used ${toolName([...others.keys()][0])}` : `Used ${otherCount} tools`; more = 0; }
   if (more) s += `${s ? ' and ' : ''}${more} more action${more === 1 ? '' : 's'}`;
-  const blocked = resultEls.filter((el) => /^(Permission to use .* (has been|was) denied|The user doesn't want to proceed|.*blocked by (a )?hook)/i.test(el.querySelector('pre')?.textContent || '')).length;
-  const failed = resultEls.filter((el) => el.querySelector('details.err')).length - blocked;
+  const why = (el) => (el.querySelector('pre')?.textContent || '').trim();
+  // Denied (Deny, Deny with a note, a rule, a hook, Read only, no answer in time) counts as blocked, not failed.
+  const isBlocked = (el) => /^(Permission to use .* (has been|was) denied|The user doesn't want to proceed|User rejected |Not allowed: |Nobody answered this in ChatLens|.*blocked by (a )?hook)/i.test(why(el));
+  const isStop = (el) => /^\[(Request interrupted by user|Tool call interrupted)/.test(why(el)); // stopped: neither
+  const blocked = resultEls.filter(isBlocked).length;
+  const failed = resultEls.filter((el) => el.querySelector('details.err') && !isBlocked(el) && !isStop(el)).length;
   const outcomes = [failed > 0 && `${failed} failed`, blocked && `${blocked} blocked`].filter(Boolean).join(', ');
+  // One call that was stopped: the app's interrupted label.
+  const one = calls.length === 1 && resultEls.length === 1 && isStop(resultEls[0]) && STOPPED[rollupKind(calls[0][0])];
+  if (one) return one;
   if (!s) return outcomes; // nothing worth a line (a chapter mark, say)
   return outcomes ? `${s}, ${outcomes}` : s;
 }
@@ -450,7 +478,8 @@ function regroup() {
   let edits = [], asks = [];
   const endTurn = (before) => {
     if (edits.length || asks.length) {
-      const sig = JSON.stringify([edits, asks.map((a) => a.dataset.ask + a.dataset.recap)]);
+      // (redrawn once Claude Code's answers to the edits arrive: they tell new files apart)
+      const sig = JSON.stringify([edits, edits.map((x) => (editResult(x) ? 1 : 0)), asks.map((a) => a.dataset.ask + a.dataset.recap)]);
       const el = oldEnds.get(sig) || turnEndEl(edits, asks);
       el.dataset.sig = sig;
       if (before) t.insertBefore(el, before); else t.appendChild(el);
@@ -458,14 +487,54 @@ function regroup() {
     edits = []; asks = [];
   };
   for (const el of [...t.children]) {
-    if (el.matches('.entry.user:not(.meta):not(.hidden), .partDivider, #decDock, #livePlan, #pendingTurn, .loadMore:not(.loadEarlier)')) { endTurn(el); continue; }
-    if (el.dataset.stats) edits.push(...JSON.parse(el.dataset.stats).filter((x) => !/[\\/]\.claude[\\/]/.test(x.file)).map((x) => ({ ...x, sid: el.dataset.sid || '' })));
+    if (el.matches('.entry.user:not(.meta):not(.hidden), .entry.summary:not(.hidden), .partDivider, #decDock, #livePlan, #pendingTurn, .loadMore:not(.loadEarlier)')) { endTurn(el.previousElementSibling?.classList.contains('userCh') ? el.previousElementSibling : el); continue; }
+    // Edits that didn't happen (denied, failed) aren't the turn's changes.
+    if (el.dataset.stats) edits.push(...JSON.parse(el.dataset.stats).filter((x) => !/[\\/]\.claude[\\/]/.test(x.file)).map((x) => ({ ...x, sid: el.dataset.sid || '' })).filter((x) => !editResult(x)?.isError));
     el.querySelectorAll('.askData[data-ask]').forEach((a) => asks.push(a));
   }
   endTurn(null);
+  // Undo (ask Claude) is gone while Claude works, as in the app.
+  const busy = ownTurnRunning() || isChatBusy();
+  t.querySelectorAll('.fcUndo').forEach((b) => { b.hidden = busy; });
   placeTranscriptMarks(t);
   drawToc();
+  requestAnimationFrame(syncScrollButtons);
 }
+// What Claude Code answered to one of this chat's edit calls (null: not known here).
+function editResult(ref) {
+  const c = state.chat, ents = !ref?.sid && c?.entries;
+  const id = ents && ents[ref.i]?.tools?.[ref.k]?.id;
+  if (!id) return null;
+  if (c._resFor !== ents.at(-1) || c._resLen !== ents.length) {
+    c._res = new Map(ents.filter((e) => e.role === 'tool' && e.toolUseId).map((e) => [e.toolUseId, e]));
+    c._resFor = ents.at(-1); c._resLen = ents.length;
+  }
+  return c._res.get(id) || null;
+}
+// Was this file new in that turn? Its first change was a Write that Claude Code reported as a new file.
+function isNewFile(ref) {
+  if (ref?.name !== 'Write') return false;
+  const r = editResult(ref);
+  return r ? /^File created successfully/.test(r.text || '') : true;
+}
+// The desktop app's Undo on a turn's files: it asks Claude, in these words (it doesn't restore checkpoints).
+function undoTurnPrompt(files) {
+  const cwd = (state.chat?.cwd || '').replace(/[\\/]+$/, '');
+  const rel = (f) => (cwd && f.toLowerCase().startsWith(cwd.toLowerCase()) && /[\\/]/.test(f.charAt(cwd.length)) ? f.slice(cwd.length + 1) : f);
+  const ps = files.map((f) => `\`${rel(f)}\``);
+  return ps.length === 1
+    ? `Undo the changes you made to ${ps[0]} in your last turn and restore it to its previous state.`
+    : [`Undo the changes you made to these ${ps.length} files in your last turn and restore them to their previous state:`, ...ps.map((p) => `- ${p}`)].join('\n');
+}
+$('#transcript').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-undo-turn]');
+  if (!b || !state.chat) return;
+  if (ownTurnRunning() || isChatBusy()) return replyNotice('Undo is unavailable while Claude is working.', true);
+  let files = []; try { files = JSON.parse(b.dataset.undoTurn); } catch { return; }
+  const draft = $('#reply').value;
+  await continueInline(state.chat.session_id, undoTurnPrompt(files), { noFiles: true });
+  if (draft && !$('#reply').value) { $('#reply').value = draft; autoGrow($('#reply')); updateSendButton(); }
+});
 function turnEndEl(edits, asks) {
   const el = document.createElement('div');
   el.className = 'turnEnd';
@@ -476,14 +545,23 @@ function turnEndEl(edits, asks) {
     files.set(x.file, f);
   }
   const fs = [...files.values()];
+  fs.forEach((f) => { f.created = isNewFile(f.refs[0]); });
   const A = fs.reduce((a, f) => a + f.add, 0), D = fs.reduce((a, f) => a + f.del, 0);
   const num = (a, d) => `<span class="add">+${a}</span><span class="del">−${d}</span>`;
   let html = '';
   if (fs.length) {
-    html += `<div class="filesCard"><div class="fcHead">Edited ${fs.length} file${fs.length > 1 ? 's' : ''}</div>` +
-      fs.map((f, n) => `<div class="fcFile ${n >= 3 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('') +
+    // The desktop app's wording: Created (all new), Edited (none new) or Changed (some of each).
+    const made = fs.filter((f) => f.created).length;
+    const verb = made === fs.length ? 'Created' : made ? 'Changed' : 'Edited';
+    const head = fs.length === 1 ? `${verb} a file` : `${verb} ${fs.length} files`;
+    const local = !fs.some((f) => f.refs.some((r) => r.sid)) && !state.chat?.subagent;
+    const undo = local ? `<button type="button" class="fcUndo" data-undo-turn="${esc(JSON.stringify(fs.map((f) => f.file)))}" title="Ask Claude to undo this turn’s file changes">Undo</button>` : '';
+    // Like the app, the last row adds the files up; it opens the Changes pane where there is one.
+    const canOpen = !state.chat?.subagent;
+    html += `<div class="filesCard"><div class="fcHead"><span>${head}</span>${undo}</div>` +
+      fs.map((f, n) => `<div class="fcFile ${n >= 3 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${f.created && made < fs.length ? '<span class="fcNew">New</span>' : ''}${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('') +
       (fs.length > 3 ? `<button class="fcMore">Show ${fs.length - 3} more</button>` : '') +
-      `<button class="fcAll">View changes ${num(A, D)}</button></div>`;
+      `<button class="fcAll"><span class="fcTotal">${canOpen ? 'View changes' : 'Total'}</span>${num(A, D)}</button></div>`;
   }
   for (const a of asks) {
     let acts = []; try { acts = JSON.parse(a.dataset.acts || '[]'); } catch { /* none */ }
@@ -750,12 +828,17 @@ async function tail() {
   const chat = state.chat;
   if (!chat || chat.subagent) return;
   try {
-    const r = await api(`/api/chat/${chat.session_id}/tail?from=${chat.entries.length}`);
+    // A chat just started here (a fork) shows a stand-in history until its own transcript exists.
+    const r = await api(`/api/chat/${chat.session_id}/tail?from=${chat._new ? 0 : chat.entries.length}`);
     if (state.chat !== chat) return;
+    if (chat._new) { if (r.total) adoptNewChat(chat, r); settlePending(); }
+    else {
     const lastOld = JSON.stringify(chat.entries[r.total - 1] || null), lastNew = JSON.stringify(r.entries.at(-1) || null);
     if (r.total !== chat.entries.length || lastOld !== lastNew) {
       const t = $('#transcript');
-      const allShown = state.rendered >= chat.entries.length;
+      // (entries held back behind a reply running from here count as shown: its inline turn stands in for them)
+      const held = state.pending?.sessionId === chat.session_id ? Math.min(state.pending.startTotal, chat.entries.length) : chat.entries.length;
+      const allShown = state.rendered >= held;
       const stick = allShown && t.scrollTop + t.clientHeight > t.scrollHeight - 160;
       if (!stick && r.total > chat.entries.length) showNewMessagesPill();
       chat.entries.splice(r.start, Infinity, ...r.entries);
@@ -772,11 +855,11 @@ async function tail() {
       }
       if (stick) t.scrollTop = t.scrollHeight;
       refreshDecisionCards();
-      if (chat._new && r.total) delete chat._new;
       detailsSoon();
       suggestSoon();
     }
     settlePending();
+    }
   } catch (e) {
     if (/not found/i.test(e.message) && !chat._new) return; // the chat was deleted: stop following it
     /* offline: try again later */
@@ -784,6 +867,25 @@ async function tail() {
   scheduleTail(state.pending?.done && state.pending.sessionId === chat.session_id ? false : undefined);
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { scheduleTail(true); loadChats().catch(() => {}); } });
+// A new chat's own transcript is in: it replaces the stand-in history once your message shows in it.
+function adoptNewChat(chat, r) {
+  const p = state.pending?.sessionId === chat.session_id ? state.pending : null;
+  let start = r.entries.length;
+  if (p) {
+    const first = ((p.history?.[0] || p).text || '').trim().slice(0, 200);
+    start = r.entries.findLastIndex((e) => e.role === 'user' && !e.meta && (e.text || '').trim().startsWith(first));
+    if (start < 0) return false; // your message hasn't reached it yet
+    p.startTotal = start;
+  }
+  chat.entries = r.entries; chat.updated = r.updated || chat.updated; delete chat._new;
+  const t = $('#transcript');
+  [...t.children].forEach((x) => { if (x.id !== 'pendingTurn' && x.id !== 'promptDock') x.remove(); });
+  state.first = state.rendered = Math.max(0, start - CHUNK);
+  renderMore(start);
+  addLoadEarlier();
+  loadChats().catch(() => {}); // the new chat's row in the sidebar
+  return true;
+}
 
 $('#subagent').addEventListener('change', (e) => { location.hash = `#/chat/${state.chat.session_id}${e.target.value ? '/sub/' + e.target.value : ''}`; });
 
@@ -810,6 +912,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
   }
   if (e.role === 'assistant') {
     if (e.error) return turnErrorHTML(e);
+    if (isNoResponse(e)) return '<div class="statusRow stopRow">You stopped Claude’s response</div>'; // Claude Code's stand-in reply after a stop
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + sessionCardsHTML(e, sid);
     return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
@@ -820,10 +923,11 @@ function entryHTML(e, prefix = 'e', sid = '') {
     return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
   }
   if (e.role === 'summary') return compactRowHTML(e);
-  if (isStopNote(e)) return '<div class="statusRow">You stopped Claude\'s response</div>';
-  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.edited ? `<div class="editedMark" title="${esc(fmtDate(e.ts))}">(edited)</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork: a new chat from before this message" aria-label="Fork"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to before this message" aria-label="Rewind"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit" aria-label="Edit"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
+  if (isStopNote(e)) return '<div class="statusRow stopRow">You stopped Claude’s response</div>';
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.edited ? `<div class="editedMark" title="${esc(fmtDate(e.ts))}">(edited)</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork from here&#10;Starts a new session from this point. This one stays as it is." aria-label="Fork from here"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to here&#10;${e.precompact ? PRECOMPACT_TIP : 'Takes this message and everything after it out of the conversation.'}" aria-label="Rewind to here"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit message&#10;${e.precompact ? PRECOMPACT_TIP : 'Saving sends this as your latest message and restarts from here.'}" aria-label="Edit message"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy message" aria-label="Copy message"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
+const PRECOMPACT_TIP = 'From before the session was compacted: this chat can’t be rewound that far, so sending starts a new chat from here.';
 // Pick the most telling field of a tool input for the one-line header.
 function inputLabel(s) {
   const m = /"(command|file_path|pattern|url|query|description|prompt|path|content)"\s*:\s*"((?:[^"\\]|\\.){0,200})/.exec(s);
@@ -836,7 +940,7 @@ function renderMore(upTo) {
   const entries = state.chat.entries;
   // While a reply from ChatLens is in flight, its synced copy waits behind the inline view.
   const p = state.pending;
-  const cap = p && p.sessionId === state.chat.session_id ? p.startTotal : entries.length;
+  const cap = p && p.sessionId === state.chat.session_id ? Math.min(p.startTotal, entries.length) : entries.length;
   const end = Math.min(cap, Math.max(upTo, state.rendered + CHUNK));
   if (end <= state.rendered) return;
   const frag = document.createDocumentFragment();
@@ -889,18 +993,39 @@ $('#transcript').addEventListener('click', async (ev) => {
 });
 
 // Redraw what's on screen (after the transcript view changes).
+// You stay where you were reading: at the end if you were there, otherwise the message at the
+// top of the view (or the nearest one the new view still shows) stays at the same height.
 function rerenderTranscript() {
   if (!state.chat) return;
-  const t0 = $('#transcript'), atEnd = t0.scrollTop + t0.clientHeight > t0.scrollHeight - 160;
-  const top = atEnd ? Infinity : t0.scrollTop, from = state.first || 0, to = state.rendered;
-  $('#transcript').innerHTML = '';
+  const t = $('#transcript');
+  const atEnd = t.scrollHeight - t.scrollTop - t.clientHeight < 160 && state.rendered >= state.chat.entries.length;
+  const anchor = atEnd ? null : topEntry(t);
+  const from = state.first || 0, to = state.rendered;
+  t.innerHTML = '';
   state.chat._partsShown = 0;
   state.first = state.rendered = from;
   state.openActs = new Set();
   renderMore(to);
   addLoadEarlier();
   if (state.pending) drawPending();
-  $('#transcript').scrollTop = top;
+  if (atEnd) return scrollToBottom();
+  if (!anchor) return;
+  const shown = (k) => { const el = document.getElementById('e' + k); return el && el.offsetHeight ? el : null; };
+  let el = null;
+  for (let k = anchor.i; k < state.rendered && !el; k++) el = shown(k);
+  for (let k = anchor.i - 1; k >= from && !el; k--) el = shown(k);
+  if (el) t.scrollTop += el.getBoundingClientRect().top - t.getBoundingClientRect().top - anchor.off;
+}
+// The first message whose bottom is inside the view, and how far below the view's top it starts.
+function topEntry(t) {
+  const top = t.getBoundingClientRect().top;
+  for (const el of t.children) {
+    const m = /^e(\d+)$/.exec(el.id);
+    if (!m || !el.offsetHeight) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > top + 4) return { i: Number(m[1]), off: r.top - top };
+  }
+  return null;
 }
 
 // find in chat (uses the server search scoped to this chat, so it covers unrendered entries)
@@ -1049,7 +1174,7 @@ $('#toc').addEventListener('click', (e) => {
     if (nav.classList.contains('open')) nav.querySelector('.tocList [aria-current="true"]')?.scrollIntoView({ block: 'center' });
   }
 });
-document.addEventListener('pointerdown', (e) => { if ($('#toc').classList.contains('open') && !e.target.closest('#toc')) closeToc(); });
+document.addEventListener('pointerdown', (e) => { if ($('#toc').classList.contains('open') && !e.target.closest('#toc, #msgMenu')) closeToc(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeToc(); });
 // The summary, beside the row under the pointer.
 $('#toc').addEventListener('mouseover', (e) => {
@@ -1064,6 +1189,129 @@ $('#toc').addEventListener('mouseover', (e) => {
   tip.style.top = Math.min(r.top - v.top, v.height - tip.offsetHeight - 8) + 'px';
 });
 $('#toc').addEventListener('mouseleave', () => $('#tocTip').classList.add('hidden'));
+
+// ---- your chapters: Pin as chapter, rename (double-click), Hide / Delete; kept by ChatLens per chat ----
+async function loadChapterEdits(chat) {
+  if (chat.subagent || chat._new) return;
+  try {
+    const r = await api(`/api/chat/${chat.session_id}/chapters`);
+    if (state.chat !== chat || !(r.pins?.length || r.hidden?.length || Object.keys(r.renames || {}).length)) return;
+    chat._chapters = r;
+    const t = $('#transcript'), atEnd = t.scrollHeight - t.scrollTop - t.clientHeight < 160;
+    redrawChapters(null);
+    if (atEnd) t.scrollTop = t.scrollHeight;
+  } catch { /* none */ }
+}
+// Redraw what a change touches: the entries holding those chapters (all of them when unknown), then the list.
+function redrawChapters(entryIdx) {
+  const c = state.chat;
+  if (!c) return;
+  const pins = new Set(chEdits().pins.map((p) => p.uuid));
+  const idx = entryIdx != null ? [entryIdx] : c.entries.filter((e) => pins.has(e.uuid) || e.tools?.some(isChapterTool)).map((e) => e.i);
+  for (const i of idx) {
+    const old = ['', 'c', 't'].map((x) => document.getElementById('e' + i + x)).filter(Boolean);
+    if (!old.length) continue;
+    old[0].before(buildEntry(c.entries[i]));
+    old.forEach((x) => x.remove());
+  }
+  regroup();
+}
+function saveChapterEdits(next, entryIdx) {
+  const chat = state.chat;
+  chat._chapters = next;
+  redrawChapters(entryIdx);
+  api(`/api/chat/${chat.session_id}/chapters`, { method: 'PUT', body: JSON.stringify(next) }).catch((e) => replyNotice(`Couldn't save the chapter change: ${esc(e.message)}`, true));
+}
+const copyEdits = () => { const ed = chEdits(); return { pins: [...ed.pins], renames: { ...ed.renames }, hidden: [...ed.hidden] }; };
+function pinChapter(e, on) {
+  const ed = copyEdits(), id = 'u-' + e.uuid;
+  ed.pins = ed.pins.filter((p) => p.uuid !== e.uuid);
+  delete ed.renames[id];
+  // The default title is the message's first line, like the app.
+  if (on) ed.pins.push({ uuid: e.uuid, title: (e.text || '').trim().split('\n')[0].slice(0, 120) || 'Chapter' });
+  saveChapterEdits(ed, e.i);
+}
+function chapterById(id) { return (state.chapters || []).find((c) => c.id === id) || state.chat?.entries.flatMap(chaptersOf).find((c) => c.id === id); }
+function renameChapter(id, title) {
+  const c = chapterById(id);
+  if (!c) return;
+  const ed = copyEdits();
+  title = title.trim().slice(0, 200);
+  const pin = c.user && ed.pins.find((p) => 'u-' + p.uuid === id);
+  if (pin) { pin.title = title || pin.title; delete ed.renames[id]; }
+  else if (title) ed.renames[id] = title; else delete ed.renames[id];
+  saveChapterEdits(ed, c.i);
+}
+function hideChapter(id) {
+  const c = chapterById(id);
+  if (!c) return;
+  if (c.user) return pinChapter(state.chat.entries[c.i], false); // Delete: a chapter you pinned
+  const ed = copyEdits();
+  if (!ed.hidden.includes(id)) ed.hidden.push(id);
+  saveChapterEdits(ed, c.i);
+}
+// Rename in place: a field over the title; Enter or leaving it saves, Esc cancels.
+// el: the heading, or a row of the chapter list (the field goes beside its button, not in it).
+function editChapterTitle(el, id) {
+  const c = chapterById(id);
+  if (!el || !c || el.parentElement?.querySelector('.chRename') || el.querySelector('.chRename')) return;
+  const inp = document.createElement('input');
+  inp.className = 'chRename'; inp.value = c.title; inp.setAttribute('aria-label', 'Chapter title');
+  const row = el.tagName === 'BUTTON';
+  const old = row ? '' : el.innerHTML;
+  if (row) { el.hidden = true; el.after(inp); } else { el.innerHTML = ''; el.appendChild(inp); }
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = (save) => {
+    if (done) return; done = true;
+    if (row) { inp.remove(); el.hidden = false; } else el.innerHTML = old;
+    if (save && inp.value.trim() && inp.value.trim() !== c.title) renameChapter(id, inp.value);
+    $('#toc').classList.remove('open');
+  };
+  inp.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Enter') { ev.preventDefault(); finish(true); } else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+  inp.addEventListener('click', (ev) => ev.stopPropagation());
+}
+$('#transcript').addEventListener('dblclick', (ev) => {
+  const h = ev.target.closest('.chapter h3[data-ch-id]');
+  if (h && h.id) { getSelection()?.removeAllRanges(); editChapterTitle(h, h.dataset.chId); }
+});
+$('#toc').addEventListener('dblclick', (ev) => {
+  const b = ev.target.closest('.tocList button[data-ch]');
+  if (!b || b.dataset.ch === 'session-start') return;
+  ev.preventDefault();
+  $('#toc').classList.add('open');
+  editChapterTitle(b, b.dataset.ch);
+});
+// A row's menu: Rename, then Hide (Claude's chapters) or Delete (yours).
+$('#toc').addEventListener('contextmenu', (ev) => {
+  const b = ev.target.closest('.tocList button[data-ch]');
+  if (!b || b.dataset.ch === 'session-start') return;
+  const c = chapterById(b.dataset.ch);
+  if (!c) return;
+  ev.preventDefault();
+  closeMsgMenu();
+  $('#toc').classList.add('open');
+  const m = document.createElement('div');
+  m.id = 'msgMenu'; m.className = 'ctxMenu'; m.setAttribute('role', 'menu');
+  m.innerHTML = `<button type="button" role="menuitem" data-act="rename"><span>Rename</span></button><hr>` +
+    (c.user ? '<button type="button" role="menuitem" data-act="hide" class="danger"><span>Delete</span></button>' : '<button type="button" role="menuitem" data-act="hide"><span>Hide</span></button>');
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(6, Math.min(ev.clientX, innerWidth - r.width - 6))}px`;
+  m.style.top = `${Math.max(6, Math.min(ev.clientY, innerHeight - r.height - 6))}px`;
+  m.onclick = (ce) => {
+    const a = ce.target.closest('[data-act]');
+    if (!a) return;
+    ce.stopPropagation();
+    closeMsgMenu();
+    if (a.dataset.act === 'rename') { $('#toc').classList.add('open'); editChapterTitle(b, c.id); }
+    else { $('#toc').classList.remove('open'); hideChapter(c.id); }
+  };
+});
 
 // ---------------- Changes: every file Claude changed in the chat ----------------
 // One list for the whole chat (subagents too), each file's edits in order as diffs.
@@ -1287,6 +1535,7 @@ function replyNotice(html, key) {
   n.innerHTML = html + (key ? `<button type="button" class="noticeX" data-dismiss="${key === true ? '' : esc(key)}" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>` : '');
   n.classList.toggle('closable', !!key);
   n.classList.remove('hidden');
+  n.dataset.kind = '';
 }
 const dismissed = () => new Set(ls.get('dismissedNotices', []));
 document.addEventListener('click', (e) => {
@@ -1354,6 +1603,7 @@ async function continueInline(sessionId, text, opts = {}) {
 }
 async function sendInline(conv, sessionId, text, opts = {}) {
   state.suggest = null;
+  if ($('#replyNotice').dataset.kind === 'unsent') { $('#replyNotice').classList.add('hidden'); $('#replyNotice').dataset.kind = ''; }
   $('#reply').value = ''; autoGrow($('#reply')); if (coarse) $('#reply').blur();
   const rw = opts.rewind || (state.rewind?.sid === sessionId ? state.rewind : null);
   // An edit or rewind takes the chat over (a relayed message can't change its history).
@@ -1376,8 +1626,7 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     });
     if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
   } catch (err) {
-    reply.error = err.message;
-    return finishPending(p);
+    return unsend(p, files, err.message);
   }
   follow(conv, reply, first, {
     inline: true,
@@ -1387,6 +1636,27 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   });
 }
 
+// The message never went in (refused before the turn started): take it back out of the
+// transcript, put what was hidden back, and return the text and files to the box.
+function unsend(p, files, why) {
+  if (state.pending === p) state.pending = null;
+  if (state.chat?.session_id === p.sessionId) {
+    $('#pendingTurn')?.remove();
+    renderMore(state.chat.entries.length);
+    setReplyBusy(false);
+    if (!$('#reply').value.trim()) { $('#reply').value = p.text; autoGrow($('#reply')); updateSendButton(); }
+    if (files?.length && !attach.reply.length) { attach.reply.push(...files); renderFiles('reply'); }
+    replyNotice(`<b>${esc(why)}</b> Your message is back in the message box.`, true);
+    $('#replyNotice').dataset.kind = 'unsent';
+  }
+}
+const isStopped = (r) => /^Stopped\.?$/.test(r?.error || '');
+// After a failed turn that never reached the chat, its text goes back in the box (if that's empty).
+function giveBackText(p) {
+  if (state.chat?.session_id !== p.sessionId || $('#reply').value.trim() || !p.text) return;
+  if (p.reply.text || p.reply.tools.length || p.stopping || isStopped(p.reply)) return; // Claude got it, or you stopped it
+  $('#reply').value = p.text; autoGrow($('#reply')); updateSendButton();
+}
 function stopPending() {
   const p = state.pending;
   if (p?.conv?.id) { p.stopping = true; drawPending(); api('/api/stop', { method: 'POST', body: JSON.stringify({ conversation_id: p.conv.id }) }); }
@@ -1431,11 +1701,13 @@ function drawPending(scroll) {
     el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
-        ${msgHTML({ ...r, role: 'assistant', _live: !p.done })}
+        ${msgHTML({ ...r, role: 'assistant', _live: !p.done, error: isStopped(r) ? undefined : r.error, tools: r.tools.filter((x) => x !== runningTool(p)) })}
+        ${isStopped(r) ? '<div class="statusRow">You stopped Claude’s response</div>' : ''}
         ${p.done && !p.relayed ? '' : p.done || p.relayed || r.relay ? `<div class="pendingStatus">${esc(p.status || '')}</div>` : workingLineHTML(p)}
       </div>`;
     drawPrompts();
     if (stick) t.scrollTop = t.scrollHeight;
+    syncScrollButtons();
     if (typeof renderQueue === 'function') renderQueue(); // queued messages wait above the box
   });
 }
@@ -1455,7 +1727,7 @@ function finishPending(p = state.pending) {
   setReplyBusy(false);
   updateReplyState();
   drawPending();
-  if (p.reply.error) return;
+  if (p.reply.error) return giveBackText(p);
   if (p.asMe && state.chat?.desktop_id) afterAsMe();
   scheduleTail(true);
 }
@@ -1485,11 +1757,20 @@ $('#jumpEnd').onclick = () => {
   scrollToBottom();
   $('#jumpEnd').classList.add('hidden');
 };
-$('#transcript').addEventListener('scroll', () => {
+// The jump button and the "New messages" pill only while the end is out of view: checked on
+// scroll and whenever the transcript is redrawn (it can shrink, e.g. when a card closes).
+function syncScrollButtons() {
   const t = $('#transcript');
-  const far = state.chat && (state.rendered < state.chat.entries.length || t.scrollHeight - t.scrollTop - t.clientHeight > 400);
+  const gap = t.scrollHeight - t.scrollTop - t.clientHeight;
+  // Entries held back behind a reply running from here count as shown (the inline turn stands in for them).
+  const p = state.pending, n = state.chat?.entries.length || 0;
+  const unshown = state.rendered < (p && p.sessionId === state.chat?.session_id ? Math.min(p.startTotal, n) : n);
+  const far = !!state.chat && (unshown || gap > 400);
   $('#jumpEnd').classList.toggle('hidden', !far);
-}, { passive: true });
+  if (gap < 80 && !unshown) $('#newPill').classList.add('hidden');
+}
+$('#transcript').addEventListener('scroll', syncScrollButtons, { passive: true });
+new ResizeObserver(syncScrollButtons).observe($('#transcript'));
 
 // Asking ChatLens's assistant about the open chat: the Ask Claude tab, focused on it.
 function askAboutChat() {
@@ -1594,7 +1875,7 @@ function toolChip(t) {
   const link = i.session_id ? `#/chat/${i.session_id}${i.subagent_id ? '/sub/' + i.subagent_id : ''}${i.start != null ? '@' + i.start : ''}` : '';
   const open = !link && state.openTools?.has(t.id);
   const detail = open ? `<div class="toolDetail">${esc(toolDetailText(t))}</div>` : '';
-  return `<span class="tchip ${t.preview == null && !t.done ? 'pending' : ''} ${t.is_error ? 'err' : ''}" ${link ? `data-href="${esc(link)}"` : `data-tool="${esc(t.id || '')}"`} title="${esc(link ? 'Open in viewer' : 'Click to show input and output')}">${esc(label)}</span>${detail}`;
+  return `<span class="tchip ${t.preview == null && !t.done ? 'pending' : ''} ${t.is_error ? 'err' : ''}" ${link ? `data-href="${esc(link)}"` : `data-tool="${esc(t.id || '')}"`} title="${esc(link ? 'Open in viewer' : 'Click to show input and output')}"><span class="tcText">${esc(label)}</span></span>${detail}`;
 }
 // Shell commands, edits etc.: what ran and what came back.
 function toolDetailText(t) {
@@ -2071,11 +2352,16 @@ function decisionHTML(e, t, where = 'inline') {
     if (open !== (where === 'dock')) return '';
     const qs = (q.questions || []).map((qq, qi) => {
       const chosen = answers?.[qq.question];
+      // A multi-select answer is the picks joined with ", ": each one is highlighted.
+      const labels = (qq.options || []).map((o) => o.label);
+      const picks = chosen == null ? [] : qq.multiSelect ? String(chosen).split(/,\s*/) : [String(chosen)];
+      const isPick = (l) => picks.includes(l) || (qq.multiSelect && String(chosen) === l);
       const opts = (qq.options || []).map((o) => `
-        <button type="button" class="decOpt ${chosen === o.label ? 'chosen' : ''}" ${open ? '' : 'disabled'} data-q="${qi}" data-label="${esc(o.label)}">
-          <span class="lbl">${esc(o.label)}</span>${o.description ? `<span class="desc">${esc(o.description)}</span>` : ''}</button>`).join('');
+        <button type="button" class="decOpt ${isPick(o.label) ? 'chosen' : ''}" ${open ? '' : 'disabled'} data-q="${qi}" data-label="${esc(o.label)}">
+          <span class="lbl">${esc(o.label)}</span>${o.description && o.description.trim() !== o.label.trim() ? `<span class="desc">${esc(o.description)}</span>` : ''}</button>`).join('');
       const other = open ? `<input type="text" class="decOther" data-q="${qi}" placeholder="Other answer…">` : '';
-      const picked = chosen && !(qq.options || []).some((o) => o.label === chosen) ? `<div class="decAnswered">Answered: ${esc(chosen)}</div>` : '';
+      const extra = qq.multiSelect ? picks.filter((x) => x && !labels.includes(x)).join(', ') : chosen && !labels.includes(chosen) ? chosen : '';
+      const picked = extra && !labels.includes(String(chosen)) ? `<div class="decAnswered">Answered: ${esc(extra)}</div>` : '';
       return `<div class="decQ" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}">
         <div class="decHead">${qq.header ? `<span class="decTag">${esc(qq.header)}</span>` : ''}${esc(qq.question)}</div>
         <div class="decOpts">${opts}</div>${other}${picked}</div>`;
@@ -2251,13 +2537,13 @@ function promptDetail(q) {
   return json && json !== '{}' ? `<pre class="promptCmd">${esc(json.length > 3000 ? json.slice(0, 3000) + '\n…' : json)}</pre>` : '';
 }
 function promptCardHTML(q, waiting) {
-  const head = `data-pid="${esc(q.id)}" data-kind="${q.kind}"`;
+  const head = `data-pid="${esc(q.id)}" data-kind="${q.kind}" data-approval-card-root${q.kind === 'plan' ? ' data-plan-card' : ''}`;
   const more = `<div class="decNote more${waiting ? '' : ' hidden'}">${waiting} more waiting</div>`;
   if (q.kind === 'question') {
     const list = q.input?.questions || [];
     const qs = list.map((qq, qi) => {
       const type = qq.multiSelect ? 'checkbox' : 'radio', name = `pq-${esc(q.id)}-${qi}`;
-      const row = (val, lbl, desc, other) => `<label class="qOpt"><input type="${type}" name="${name}" value="${esc(val)}"${other ? ' data-other="1"' : ''}><span class="qText"><span class="lbl">${esc(lbl)}</span>${desc ? `<span class="desc">${esc(desc)}</span>` : ''}</span></label>`;
+      const row = (val, lbl, desc, other) => `<label class="qOpt"><input type="${type}" name="${name}" value="${esc(val)}"${other ? ' data-other="1"' : ''}><span class="qText"><span class="lbl">${esc(lbl)}</span>${desc && desc.trim() !== String(lbl).trim() ? `<span class="desc">${esc(desc)}</span>` : ''}</span></label>`;
       return `<div class="decQ${qi ? ' hidden' : ''}" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}" data-text="${esc(qq.question)}">
         <div class="decHead">${qq.header ? `<span class="decTag">${esc(qq.header)}</span>` : ''}${esc(qq.question)}</div>
         <div class="qOpts">${(qq.options || []).map((o) => row(o.label, o.label, o.description)).join('')}${row('', 'Other', '', true)}</div>
@@ -2274,14 +2560,14 @@ function promptCardHTML(q, waiting) {
       <div class="promptNote hidden"><div class="noteHead"><button type="button" class="iconBtn" data-act="back" aria-label="Back">‹</button><b>Plan feedback</b></div>
         <textarea class="promptMsg" rows="2" placeholder="What should change?"></textarea>
         <div class="promptFoot"><button type="button" class="primary" data-act="revise" disabled title="Say what should change.">Revise</button></div></div>
-      <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise…</button><button type="button" data-act="accept-default">Accept</button><span class="split"><button type="button" class="primary" data-act="accept" title="Ctrl+Enter">Accept and allow edits</button><button type="button" class="primary caret" data-act="menu" aria-label="More accept options">▾</button>
+      <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise…</button><button type="button" data-act="accept-default">Accept</button><span class="split"><button type="button" class="primary" data-act="accept" title="Ctrl+Enter">Accept and allow edits</button><button type="button" class="primary caret" data-act="menu" aria-label="More accept options"><svg><use href="#i-down"/></svg></button>
         <span class="promptMenu hidden"><button type="button" data-act="accept-auto">Accept and use auto mode</button><button type="button" data-act="accept-bypass">Accept and bypass permissions</button></span></span></div>${more}</div>`;
   }
   const lede = q.input?.description ? `<div class="promptLede">${esc(q.input.description)}</div>` : '';
   return `<div class="decCard open promptCard" ${head}><div class="promptTitle">${promptTitle(q)}</div>${lede}${promptDetail(q)}
     <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Note for Claude" placeholder="Tell Claude what to do instead"></textarea>
       <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="primary" data-act="deny-note" disabled title="Write a note first.">Deny and send</button></div></div>
-    <div class="promptFoot main"><button type="button" data-act="deny" title="Esc">Deny</button><button type="button" data-act="note">Add note</button>${q.suggestions?.length ? `<button type="button" data-act="always" title="${esc(alwaysTip(q.suggestions))} (Ctrl+Shift+Enter)">Always allow</button>` : ''}<span class="split"><button type="button" class="primary" data-act="allow" title="Ctrl+Enter">Allow once</button><button type="button" class="primary caret" data-act="menu" aria-label="More allow options">▾</button>
+    <div class="promptFoot main"><button type="button" data-act="deny" title="Esc">Deny</button><button type="button" data-act="note">Add note</button>${q.suggestions?.length ? `<button type="button" data-act="always" title="${esc(alwaysTip(q.suggestions))} (Ctrl+Shift+Enter)">Always allow</button>` : ''}<span class="split"><button type="button" class="primary" data-act="allow" title="Ctrl+Enter">Allow once</button><button type="button" class="primary caret" data-act="menu" aria-label="More allow options"><svg><use href="#i-down"/></svg></button>
       <span class="promptMenu hidden"><button type="button" data-act="allow-auto">Allow and switch to Auto<span class="desc">Auto reviews the rest of this session.</span></button></span></span></div>${more}</div>`;
 }
 // What "Always allow" saves, in the desktop app's words.
@@ -2432,26 +2718,32 @@ $('#transcript').addEventListener('input', (ev) => {
   syncPromptButtons(card);
 });
 // Shortcuts while a card is open: Ctrl+Enter allows / accepts / goes on, Ctrl+Shift+Enter always allows, Esc denies (or opens Revise for a plan).
+// They work from the message box too, where the cursor is after you send (as in the desktop app):
+// Esc always (unless a / or @ menu is open), Ctrl+Enter while the box is empty (with text it queues it).
 document.addEventListener('keydown', (ev) => {
   const card = $('#promptDock .promptCard');
-  if (!card || card.classList.contains('sending')) return;
-  const inCard = card.contains(document.activeElement);
-  if (!inCard && document.activeElement && document.activeElement !== document.body && document.activeElement.matches('input, textarea, select, [contenteditable]')) return;
+  if (!card || card.classList.contains('sending') || ev.isComposing) return;
+  if (!(ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)))) return;
+  const a = document.activeElement, inCard = card.contains(a);
+  const inReply = a === $('#reply');
+  if (inReply && (ev.key === 'Escape' ? $('#slashMenu') || $('#mentionMenu') : a.value.trim())) return;
+  if (!inCard && !inReply && a && a !== document.body && a.matches('input, textarea, select, [contenteditable]')) return;
+  if (document.querySelector('.ctxMenu, #msgMenu') || !$('#settings').classList.contains('hidden')) return;
   const noteOpen = !!card.querySelector('.promptNote:not(.hidden)');
-  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
-    ev.preventDefault();
-    const kind = card.dataset.kind;
-    if (noteOpen) promptAct(card, kind === 'plan' ? 'revise' : 'deny-note');
-    else if (kind === 'permission') { if (!ev.shiftKey) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); }
-    else if (kind === 'plan') promptAct(card, 'accept');
-    else if (!card.querySelector('[data-act="next"]').disabled) promptAct(card, 'next');
-  } else if (ev.key === 'Escape') {
-    ev.preventDefault();
-    if (noteOpen) openNote(card, false);
-    else if (card.dataset.kind === 'permission') promptAct(card, 'deny');
-    else if (card.dataset.kind === 'plan') promptAct(card, 'revise-open');
-  }
-});
+  const kind = card.dataset.kind;
+  let act = null;
+  if (ev.key === 'Enter') {
+    if (noteOpen) act = () => promptAct(card, kind === 'plan' ? 'revise' : 'deny-note');
+    else if (kind === 'permission') act = () => { if (!ev.shiftKey) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); };
+    else if (kind === 'plan') act = () => promptAct(card, 'accept');
+    else act = () => { if (!card.querySelector('[data-act="next"]').disabled) promptAct(card, 'next'); };
+  } else if (noteOpen) act = () => openNote(card, false);
+  else if (kind === 'permission') act = () => promptAct(card, 'deny');
+  else if (kind === 'plan') act = () => promptAct(card, 'revise-open');
+  if (!act) return; // (Esc on a question: nothing, as before)
+  ev.preventDefault(); ev.stopImmediatePropagation();
+  act();
+}, true);
 // Accepting a plan switches the chat's mode (as in the desktop app): the next message uses it too.
 function modeChanged(reply, mode) {
   if (state.pending?.reply !== reply || state.chat?.session_id !== state.pending.sessionId) return;
@@ -3131,11 +3423,21 @@ document.addEventListener('click', (ev) => {
   if (!b || !state.chat) return;
   const e = state.chat.entries[Number(b.dataset.edit)];
   if (!e?.uuid) return;
+  beginFork(e);
+  b.closest('.entry')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+});
+// why 'precompact': Edit or Rewind on a message from before a compaction, which Claude Code
+// can't rewind this chat to. Sending makes a new chat from just before it instead.
+function beginFork(e, why) {
   if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) before editing an earlier message.');
-  state.editing = { sid: state.chat.session_id, uuid: e.uuid, i: e.i };
+  if (state.rewind) endRewind(true);
+  state.editing = { sid: state.chat.session_id, uuid: e.uuid, i: e.i, precompact: !!e.precompact };
+  const desk = ls.get('addToDesktop', true) ? ' (the desktop app gets it too)' : '';
   const bar = $('#editBar');
-  bar.innerHTML = `<b>Forking from this message.</b> Sending starts a new branch chat from just before it (the desktop app gets it too); this chat stays as it was.
-    <label class="editFiles"><input type="checkbox" id="editRestore"> Also put files back the way they were at this message</label>
+  bar.innerHTML = (why === 'precompact'
+    ? `<b>This message is from before the session was compacted.</b> This chat can't be rewound that far back, so sending starts a new chat from just before it, with the full history up to there${desk}. This chat stays as it is.`
+    : `<b>Forking from this message.</b> Sending starts a new branch chat from just before it${desk}; this chat stays as it was.`) +
+    `<label class="editFiles"><input type="checkbox" id="editRestore"> Also put files back the way they were at this message</label>
     <button type="button" class="linkish" id="editCancel">Cancel</button>`;
   bar.classList.remove('hidden');
   $('#editCancel').onclick = cancelEdit;
@@ -3146,8 +3448,7 @@ document.addEventListener('click', (ev) => {
   $('#reply').value = e.text || '';
   autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
   $('#reply').focus();
-  b.closest('.entry')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-});
+}
 function cancelEdit() {
   state.editing = null;
   $('#editBar').classList.add('hidden');
@@ -3169,8 +3470,11 @@ async function startEdit(text) {
   if (opts) state.chatOpts.set(sid, opts);
   saveChatSettings(sid);
   cancelEdit();
-  // the branch keeps the conversation up to the edited message; show that much until its own copy syncs
-  const kept = from.entries.slice(0, ed.i);
+  // The branch keeps the conversation up to the edited message, as Claude Code loads it: from the
+  // last compaction before it, without what an edit or rewind took out. Shown until its own copy syncs.
+  let b = ed.i - 1;
+  while (b > 0 && !(from.entries[b].role === 'summary' && from.entries[b].compact && !from.entries[b].dead)) b--;
+  const kept = from.entries.slice(Math.max(0, b), ed.i).filter((x) => !x.dead).map((x, k) => ({ ...x, i: k, uuid: undefined, parent: undefined }));
   const now = new Date().toISOString();
   state.chat = { _key: sid + '|', _new: true, session_id: sid, title: (from.title || 'Chat') + ' (edited)', cwd: from.cwd, project: from.project, created: now, updated: now, entries: kept, subagents: [], earlier: [], settings: from.settings || {} };
   location.hash = `#/chat/${sid}`;
@@ -3257,9 +3561,11 @@ document.addEventListener('click', async (ev) => {
   const e = chat.entries[Number(t.dataset.msgEdit ?? t.dataset.msgRewind ?? t.dataset.copy ?? t.dataset.retry)];
   if (!e) return;
   if (t.dataset.copy !== undefined) {
-    try { await navigator.clipboard.writeText(e.text || ''); t.classList.add('copied'); t.title = 'Copied'; setTimeout(() => { t.classList.remove('copied'); t.title = 'Copy'; }, 1500); } catch { replyNotice('The browser blocked copying.'); }
+    try { await navigator.clipboard.writeText(e.text || ''); t.dataset.copyTip ||= t.title; t.classList.add('copied'); t.title = 'Copied'; setTimeout(() => { t.classList.remove('copied'); t.title = t.dataset.copyTip || 'Copy'; }, 1500); } catch { replyNotice('The browser blocked copying.'); }
     return;
   }
+  // From before a compaction this chat can't be rewound there: a new chat from that point instead.
+  if (e.precompact && (t.dataset.msgEdit !== undefined || t.dataset.msgRewind !== undefined)) return beginFork(e, 'precompact');
   if (t.dataset.msgEdit !== undefined) return beginRewind(e, 'edit', false);
   if (t.dataset.msgRewind !== undefined) return beginRewind(e, 'rewind', false);
   if (t.dataset.retry !== undefined) {
@@ -3309,14 +3615,16 @@ document.addEventListener('click', (ev) => { const b = ev.target.closest('#slash
 (async () => { try { const s = await api('/api/status'); state.commands = s.commands || []; } catch { state.commands = []; } })();
 
 // "2 days ago", like the desktop app's message row
+// Always relative and in sentence case, like the app: "Just now", "12 minutes ago", "Yesterday".
+const relTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 function agoText(iso) {
   if (!iso) return '';
   const s = (Date.now() - new Date(iso)) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} hours ago`.replace(/^1 hours/, '1 hour');
-  const d = Math.round(s / 86400);
-  return d === 1 ? 'yesterday' : d < 30 ? `${d} days ago` : new Date(iso).toLocaleDateString();
+  if (s < 60) return 'Just now';
+  const [n, unit] = s < 3600 ? [s / 60, 'minute'] : s < 86400 ? [s / 3600, 'hour'] : s < 7 * 86400 ? [s / 86400, 'day']
+    : s < 30 * 86400 ? [s / 604800, 'week'] : s < 365 * 86400 ? [s / 2592000, 'month'] : [s / 31536000, 'year'];
+  const t = relTime.format(-Math.max(1, Math.round(n)), unit);
+  return t.charAt(0).toUpperCase() + t.slice(1);
 }
 // "Resets at 4:20 AM" (today) or "Resets Sat 5:00 PM"; from a time or from /usage's "Dec 19, 4:20am"
 function resetText(x) {
@@ -3673,6 +3981,8 @@ const isChatBusy = () => !!state.chat && state.byId?.get(state.chat.session_id)?
 const ownTurnRunning = () => !!(state.chat && state.pending && !state.pending.done && state.pending.sessionId === state.chat.session_id);
 const isRealUser = (x) => x.role === 'user' && !x.meta && !x.dead && !isStopNote(x);
 const isStopNote = (e) => e.role === 'user' && !e.meta && /^\[Request interrupted by user( for tool use)?\]$/.test((e.text || '').trim());
+// Claude Code's stand-in reply after you stop a turn: shown as the app's "You stopped Claude's response".
+const isNoResponse = (e) => e.role === 'assistant' && !e.tools?.length && (e.text || '').trim() === 'No response requested.';
 const isCardTool = (t) => /^mcp__ccd_session__(start_session|spawn_task|hand_off_to_session)$/.test(t.name);
 const fmtTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
 const nextStepsOn = () => ls.get('nextSteps', true);
@@ -3868,6 +4178,21 @@ function placeTranscriptMarks(t) {
     const el = mark(`<a href="#/chat/${esc(list[0].session_id)}" title="${esc(list.map((f) => f.title).join('\n'))}">${list.length === 1 ? 'Forked here' : `${list.length} forks from here`}</a>`, 'forkMark');
     after.after(el);
   }
+  // A turn that ended inside a tool call with nothing running it any more: you stopped it.
+  // (Claude Code records the stop only when the chat next continues.)
+  const last = c.entries.at(-1);
+  if (last?.role === 'assistant' && !last.text && last.tools?.length && state.rendered >= c.entries.length
+    && !state.byId.get(c.session_id)?.live && !(state.pending && state.pending.sessionId === c.session_id)) {
+    t.appendChild(mark('<div class="statusRow stopRow">You stopped Claude’s response</div>'));
+  }
+  // One "You stopped" row per stop (Claude Code can leave two notes for one).
+  let prevStop = false;
+  for (const el of t.children) {
+    if (el.matches('.act, .actSum, .turnEnd') || (el.classList.contains('hidden') && !el.dataset.dupStop)) continue;
+    const stop = !!el.querySelector(':scope > .stopRow');
+    if (stop && prevStop) { el.classList.add('hidden'); el.dataset.dupStop = '1'; }
+    prevStop = stop;
+  }
   // A chat busy in the desktop app: "Working…" under its last message.
   if (isChatBusy() && state.rendered >= c.entries.length) {
     const lastUser = [...c.entries].reverse().find(isRealUser);
@@ -3890,6 +4215,11 @@ function workingLine(start, tokens, label = 'Working…') {
   return `<div class="workingLine" data-start="${start}" data-tokens="${tokens || 0}" data-label="${esc(label)}">${workingText(start, tokens, label)}</div>`;
 }
 // The step it's on, above the working line: "Thinking…", a tool's running label, or "Writing…".
+// The tool call running right now: it shows only as the focus line, not also as a chip.
+function runningTool(p) {
+  const t = p.reply.tools.at(-1);
+  return t && !p.done && !p.stopping && !p.reply.thinking && t.preview == null && !t.done ? t : null;
+}
 function pendingStep(p) {
   const r = p.reply;
   if (/^Sending/.test(p.status || '') && !r.text && !r.tools.length) return p.status;
@@ -4087,7 +4417,8 @@ $('#transcript').addEventListener('contextmenu', (ev) => {
   const item = (act, label, desc = '', off = false) => `<button type="button" role="menuitem" data-act="${act}" ${off ? 'disabled' : ''}><span>${esc(label)}</span>${desc ? `<small>${esc(desc)}</small>` : ''}</button>`;
   const m = document.createElement('div');
   m.id = 'msgMenu'; m.className = 'ctxMenu'; m.setAttribute('role', 'menu');
-  m.innerHTML = item('copy', 'Copy message') + item('copymd', 'Copy message as Markdown') + '<hr>' +
+  const pinned = chEdits().pins.some((p) => p.uuid === e.uuid);
+  m.innerHTML = item('copy', 'Copy message') + item('copymd', 'Copy message as Markdown') + item(pinned ? 'unpin' : 'pin', pinned ? 'Unpin chapter' : 'Pin as chapter') + '<hr>' +
     item('edit', 'Edit', 'Rewinds to here, then sends your edit', !e.parent) +
     item('rewind', 'Rewind to here', 'Takes this and what follows out of the conversation', !e.parent) +
     item('fork', 'Fork from here', 'Starts a new session, keeps this one');
@@ -4099,6 +4430,7 @@ $('#transcript').addEventListener('contextmenu', (ev) => {
     const b = ce.target.closest('[data-act]');
     if (!b || b.disabled) return;
     closeMsgMenu();
+    if (b.dataset.act === 'pin' || b.dataset.act === 'unpin') return pinChapter(e, b.dataset.act === 'pin');
     const sel = { copy: '[data-copy]', edit: '[data-msg-edit]', rewind: '[data-msg-rewind]', fork: '[data-edit]' }[b.dataset.act];
     if (sel) return ent.querySelector(sel)?.click();
     try { await navigator.clipboard.writeText(e.text || ''); } catch { replyNotice('The browser blocked copying.'); }

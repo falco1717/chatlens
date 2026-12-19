@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ChatIndex, renderForModel, deadBranches, editedPrompts } from './lib/indexer.mjs';
+import { ChatIndex, renderForModel, deadBranches, editedPrompts, resumable } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, answerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
@@ -79,6 +79,27 @@ function savePrefs() {
   const tmp = PREFS_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(chatPrefs, null, 1));
   fs.renameSync(tmp, PREFS_FILE);
+}
+
+// ---------- chapters you pinned, renamed or hid, per chat ----------
+// The desktop app keeps these in its own browser storage, not in the transcript; ChatLens keeps
+// them here so every device sees the same chapters. { pins: [{ uuid, title }], renames: { id: title }, hidden: [id] }
+const CHAPTERS_FILE = path.join(DATA, 'chapters.json');
+let chapterEdits = {};
+try { chapterEdits = JSON.parse(fs.readFileSync(CHAPTERS_FILE, 'utf8')) || {}; } catch { chapterEdits = {}; }
+const chapterTitle = (t) => String(t || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim().slice(0, 200);
+function cleanChapterEdits(b) {
+  const id = (x) => typeof x === 'string' && /^[\w-]{1,80}$/.test(x);
+  const pins = (Array.isArray(b?.pins) ? b.pins : []).filter((x) => UUID.test(x?.uuid || '')).slice(0, 500).map((x) => ({ uuid: x.uuid, title: chapterTitle(x.title) || 'Chapter' }));
+  const renames = {};
+  for (const [k, v] of Object.entries(b?.renames || {}).slice(0, 1000)) if (id(k) && chapterTitle(v)) renames[k] = chapterTitle(v);
+  const hidden = [...new Set((Array.isArray(b?.hidden) ? b.hidden : []).filter(id))].slice(0, 1000);
+  return { pins, renames, hidden };
+}
+function saveChapterEdits() {
+  const tmp = CHAPTERS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(chapterEdits));
+  fs.renameSync(tmp, CHAPTERS_FILE);
 }
 
 // ---------- plan usage (5-hour and weekly limits) ----------
@@ -304,6 +325,8 @@ function viewEntry(m) {
     e.text = m.meta ? clip(m.text, 2000) : m.search; e.meta = m.meta || undefined; e.from = m.from || undefined;
     if (!m.meta && m.uuid) { e.uuid = m.uuid; e.parent = m.parent || undefined; }
     if (viewEntry.edited?.has(m.uuid)) e.edited = true;
+    // From before a compaction: Claude Code can't rewind there, so Edit/Rewind/Fork copy the history instead.
+    if (e.parent && viewEntry.reach && !viewEntry.reach.has(e.parent)) e.precompact = true;
     if (m.img) e.imgs = m.img.types.length;
   } else { e.text = m.text; if (m.compact) e.compact = m.compact; }
   return e;
@@ -452,7 +475,7 @@ async function fileEdits(s, key) {
 }
 
 // viewEntry marks entries an in-place edit or rewind replaced.
-function withDead(s, fn) { viewEntry.dead = s ? deadBranches(s) : null; viewEntry.edited = s ? editedPrompts(s) : null; try { return fn(); } finally { viewEntry.dead = viewEntry.edited = null; } }
+function withDead(s, fn) { viewEntry.dead = s ? deadBranches(s) : null; viewEntry.edited = s ? editedPrompts(s) : null; viewEntry.reach = s ? resumable(s) : null; try { return fn(); } finally { viewEntry.dead = viewEntry.edited = viewEntry.reach = null; } }
 // "Forked from …" in a fork, and "Forked here" where other chats branched off this one.
 function forkInfo(s) {
   let byUuid = null;
@@ -656,6 +679,16 @@ async function handle(req, res) {
     savePrefs();
     return json(res, 200, cur);
   }
+  // Your own chapter changes for a chat: messages you pinned as chapters, renamed and hidden chapters.
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/chapters$/))) {
+    if (req.method === 'PUT') {
+      const b = await readBody(req);
+      chapterEdits[m[1]] = cleanChapterEdits(b);
+      if (!chapterEdits[m[1]].pins.length && !Object.keys(chapterEdits[m[1]].renames).length && !chapterEdits[m[1]].hidden.length) delete chapterEdits[m[1]];
+      saveChapterEdits();
+    }
+    return json(res, 200, chapterEdits[m[1]] || { pins: [], renames: {}, hidden: [] });
+  }
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/suggest$/))) {
     await index.refreshSession(m[1]);
     const s = index.get(m[1]);
@@ -759,6 +792,8 @@ async function handle(req, res) {
     const s = index.get(m[1]);
     if (!s) {
       if (startedIds().has(m[1]) && Date.now() - lastFastRefresh > 3000) { lastFastRefresh = Date.now(); index.ensureFresh(true).catch(() => {}); }
+      // A chat started here that isn't on disk yet (a fork's first reply): nothing to show so far.
+      if (conversations.some((c) => c.mode === 'pc' && c.startedHere && c.sessionId === m[1] && (c.newSession || isRunning(c.id) || Date.now() - Date.parse(c.updated) < 120e3))) return json(res, 200, { total: 0, start: 0, entries: [], pending: true });
       return json(res, 404, { error: 'not found' });
     }
     const from = Math.max(0, Number(url.searchParams.get('from')) || 0);
@@ -807,6 +842,9 @@ async function handle(req, res) {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const fork = msg.parent ? { from: s.id, at: msg.parent, user: msg.uuid, restoreFiles: body.restore_files === true } : null;
+    // Before a compaction Claude Code can't fork at the message: the PC copies the history up to it instead.
+    const reach = resumable(s);
+    if (fork && reach && !reach.has(msg.parent)) fork.copy = true;
     const c = { id: crypto.randomUUID(), title: '⇢ ' + (s.title || 'Edited chat').slice(0, 60) + ' (edited)', mode: 'pc', sessionId: id, sourceId: id, cwd: s.cwd, pc: s.pc || null,
       newSession: true, startedHere: true, editOf: { session: s.id, message: msg.uuid }, fork, created: now, updated: now, messages: [] };
     conversations.push(c); save();
@@ -967,6 +1005,9 @@ async function ask(req, res) {
   if (c.mode === 'pc') {
     const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
     if (blocksReply(live, c)) return json(res, 409, { error: openMessage(live) });
+    // Edit / rewind / retry from before a compaction: Claude Code can't go back that far in this chat.
+    const reach = !c.newSession && UUID.test(body.rewind_at || '') ? resumable(index.get(c.sessionId) || {}) : null;
+    if (reach && !reach.has(body.rewind_at)) return json(res, 409, { error: 'Nothing was rewound. The conversation can’t be rewound this far back, because the session was compacted after this message.', precompact: true });
   }
   return startAsk(c, body, files, prompt, now, { req, res });
 }
