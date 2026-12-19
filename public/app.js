@@ -911,6 +911,7 @@ $('#reply').addEventListener('keydown', (e) => {
 $('#replyBar').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('#reply').value.trim();
+  if (state.chat && !state.newChat && !state.editing && localCommand(text)) return;
   if (state.pending && !state.pending.done) {
     if (!text && !readyFiles('reply').length) return stopPending(); // empty box: the button is Stop
     if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
@@ -2361,7 +2362,7 @@ function renderUsage(u) {
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
   const row = (label, x) => x ? `<div class="urow"><span>${esc(label)}</span><em>${esc(resetText(x))}</em><b>${pct(x.utilization)}</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div>` : '';
   const stale = Date.now() - new Date(u.at) > 5 * 60e3;
-  pop.innerHTML = '<div class="utitle">Your usage limits</div>' + row('5-hour limit', u.five_hour) + row('Weekly · all models', u.seven_day) + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + (stale ? `<div class="uat">As of ${esc(fmtShort(u.at))}</div>` : '');
+  pop.innerHTML = `<div class="utitle">Your usage limits${u.plan ? ' · ' + esc(u.plan) : ''}</div>` + row('5-hour limit', u.five_hour) + row('Weekly · all models', u.seven_day) + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + (stale ? `<div class="uat">As of ${esc(fmtShort(u.at))}</div>` : '');
   ring.setAttribute('aria-label', `Plan usage: 5-hour ${pct(f)}, weekly ${pct(w)}`);
   ring.title = '';
 }
@@ -2469,9 +2470,9 @@ function endRewind(keepText) {
 async function rewindFiles(e, quiet) {
   if (!quiet) replyNotice('Putting files back the way they were at that message…');
   try {
-    await api('/api/rewind-files', { method: 'POST', body: JSON.stringify({ session_id: state.chat.session_id, message_uuid: e.uuid }) });
-    if (!quiet) replyNotice('<b>Files put back</b> the way they were at that message.', true); else $('#replyNotice').classList.add('hidden');
-    return true;
+    const res = await api('/api/rewind-files', { method: 'POST', body: JSON.stringify({ session_id: state.chat.session_id, message_uuid: e.uuid }) });
+    $('#replyNotice').classList.add('hidden');
+    return res || true;
   } catch (err) {
     if (quiet) { $('#replyNotice').classList.add('hidden'); return false; } // nothing to put back (no checkpoint): just the conversation
     replyNotice(`<b>Files not put back.</b> ${esc(err.message)}${/not enabled|no file checkpoint/i.test(err.message) ? ' That message has no file checkpoint (replies ChatLens ran before Dec 18 kept none).' : ''}`, true);
@@ -2479,13 +2480,31 @@ async function rewindFiles(e, quiet) {
   }
 }
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-msg-edit], [data-msg-rewind], [data-copy], [data-retry], [data-rewind-cancel], [data-rewind-files-too]');
+  const t = ev.target.closest('[data-msg-edit], [data-msg-rewind], [data-copy], [data-retry], [data-rewind-cancel], [data-rewind-files-too], [data-undo-files]');
   if (!t) return;
   const chat = state.chat; if (!chat) return;
-  if (t.dataset.rewindCancel !== undefined) return endRewind(false);
+  if (t.dataset.rewindCancel !== undefined) {
+    const undo = state.rewind?.undo;
+    endRewind(false);
+    if (undo) undoFileRestore(undo);
+    return;
+  }
+  if (t.dataset.undoFiles !== undefined) {
+    const undo = state.rewind?.undo;
+    if (undo && await undoFileRestore(undo)) { state.rewind.undo = null; t.parentElement.querySelector('.filesDone')?.remove(); t.replaceWith(document.createTextNode('Files back as they were.')); }
+    return;
+  }
   if (t.dataset.rewindFilesToo !== undefined) {
-    const r = state.rewind, re = r && chat.entries[r.i];
-    if (re && await rewindFiles(re)) t.replaceWith(document.createTextNode('Files put back.'));
+    const rw = state.rewind, re = rw && chat.entries[rw.i];
+    const r = re && await rewindFiles(re);
+    if (r) {
+      if (r.undo) {
+        if (!state.rewind) return undoFileRestore(r.undo.token); // the rewind was undone meanwhile
+        state.rewind.undo = r.undo.token;
+        t.insertAdjacentHTML('afterend', `<span class="filesDone">${r.undo.count} file${r.undo.count === 1 ? '' : 's'} put back.</span> <button type="button" class="linkish" data-undo-files title="Put those files back the way they were before">Undo files</button>`);
+        t.remove();
+      } else t.replaceWith(document.createTextNode('No files needed changing.'));
+    }
     return;
   }
   const e = chat.entries[Number(t.dataset.msgEdit ?? t.dataset.msgRewind ?? t.dataset.copy ?? t.dataset.retry)];
@@ -2516,9 +2535,10 @@ new MutationObserver(() => markLastReply()).observe($('#transcript'), { childLis
 const CMD_HELP = { compact: 'Summarize the conversation to free up context', clear: 'Start the conversation over', context: 'Show how full the context window is', cost: 'Show usage for this session', usage: 'Show plan usage limits', model: 'Show or change the model', init: 'Write a CLAUDE.md for this project', review: 'Review a pull request', 'security-review': 'Review the pending changes for security issues', rename: 'Rename this chat', recap: 'Recap the session', insights: 'Insights about your sessions', effort: 'Show or change effort', doctor: 'Check the Claude Code install', 'code-review': 'Review the current diff for bugs', simplify: 'Clean up the changed code', schedule: 'Schedule a cloud agent', loop: 'Run something on an interval', goal: 'Set a goal for the session', autocompact: 'Auto-compact settings' };
 function slashItems() {
   const v = $('#reply').value;
-  if (!v.startsWith('/') || /\s/.test(v) || !state.commands?.length) return [];
+  if (!v.startsWith('/') || /\s/.test(v) || !state.chat) return [];
+  state.commands = state.commands || [];
   const q = v.slice(1).toLowerCase();
-  return state.commands.filter((c) => c.toLowerCase().includes(q)).sort((a, b) => (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 12);
+  return [...new Set([...LOCAL_CMDS, ...state.commands])].filter((c) => c.toLowerCase().includes(q)).sort((a, b) => (b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 12);
 }
 let slashSel = 0;
 function drawSlash() {
@@ -2564,3 +2584,105 @@ function resetText(x) {
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return d.toDateString() === new Date().toDateString() ? `Resets at ${time}` : `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
 }
+
+// ---------------- ChatLens's own / commands (Claude Code's interactive ones) ----------------
+const LOCAL_CMDS = ['btw', 'help', 'memory', 'status', 'todos'];
+Object.assign(CMD_HELP, { btw: 'Ask a quick side question; nothing is added to the chat', help: 'List the commands', memory: 'View and edit the CLAUDE.md and memory files', status: 'Version, model, account and folder', todos: "Show Claude's task list for this chat" });
+function showCard(title, html) {
+  const c = $('#cmdCard');
+  c.innerHTML = `<div class="cmdHead"><b>${esc(title)}</b></div><div class="cmdBody">${html}</div><button type="button" class="noticeX" data-card-close aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>`;
+  c.classList.remove('hidden');
+  return c;
+}
+document.addEventListener('click', (ev) => { if (ev.target.closest('[data-card-close]')) $('#cmdCard').classList.add('hidden'); });
+function clearBox() { $('#reply').value = ''; autoGrow($('#reply')); updateSendButton(); $('#slashMenu')?.remove(); }
+function localCommand(text) {
+  const m = /^\/(btw|help|memory|status|todos)(?:\s+([\s\S]*))?$/.exec(text);
+  if (!m) return false;
+  const arg = (m[2] || '').trim();
+  if (m[1] === 'btw' && !arg) { replyNotice('Type your question after <b>/btw</b>, like <code>/btw what does this function do?</code>', true); return true; }
+  clearBox();
+  ({ btw: () => cmdBtw(arg), help: cmdHelp, memory: cmdMemory, status: cmdStatus, todos: cmdTodos })[m[1]]();
+  return true;
+}
+function cmdHelp() {
+  const all = [...new Set([...LOCAL_CMDS, ...(state.commands || [])])].sort();
+  const builtIn = all.filter((c) => !c.includes(':')), skills = all.filter((c) => c.includes(':'));
+  const row = (c) => `<div class="cmdRow"><button type="button" class="linkish" data-cmd="${esc(c)}">/${esc(c)}</button><span>${esc(CMD_HELP[c] || (c.includes(':') ? 'Skill' : ''))}</span></div>`;
+  showCard('Commands', builtIn.map(row).join('') + (skills.length ? '<div class="cmdSub">Skills</div>' + skills.map(row).join('') : '') + '<div class="cmdNote">Type / in the box to pick one. Edit, Rewind and Fork are the buttons under your messages.</div>');
+}
+async function cmdStatus() {
+  const chat = state.chat;
+  showCard('Status', '<div class="cmdNote">Loading…</div>');
+  let env = {};
+  try { env = (await api(`/api/chat/${chat.session_id}/details`)).env || {}; } catch { /* show what we have */ }
+  let u = null; try { u = await api('/api/usage'); } catch { /* offline */ }
+  const sel = (id) => $(id)?.selectedOptions?.[0]?.textContent || '';
+  const rows = [
+    ['Claude Code', env.version ? 'v' + env.version : 'unknown'],
+    ['Plan', u?.plan || ''],
+    ['Model', sel('#replyModel')], ['Effort', sel('#replyEffort')], ['Permissions', sel('#replyPerm')],
+    ['Folder', env.cwd || chat.cwd || ''], ['Branch', env.branch || ''], ['PC', env.pc || ''],
+    ['Usage', u?.five_hour ? `5-hour ${Math.round(u.five_hour.utilization * 100)}% · weekly ${Math.round((u.seven_day?.utilization || 0) * 100)}%` : ''],
+    ['Session', chat.session_id],
+  ].filter((r) => r[1]);
+  showCard('Status', '<table class="cmdTable">' + rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('') + '</table>');
+}
+// Claude's latest task list in this chat, finished or not.
+function cmdTodos() {
+  const ents = state.chat.entries || [];
+  let items = null;
+  for (const e of ents) for (const t of e.tools || []) {
+    if (!isPlanTool(t)) continue;
+    let p; try { p = JSON.parse(t.input); } catch { continue; }
+    if (p.items || p.todos) items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
+    if (!items) continue;
+    if (p.advance) {
+      const cur = items.findIndex((x) => x.status === 'in_progress'); if (cur >= 0) items[cur].status = 'completed';
+      const next = items.findIndex((x) => x.status === 'pending'); if (next >= 0) items[next].status = 'in_progress';
+    }
+    for (const n of p.done || []) if (items[n - 1]) items[n - 1].status = 'completed';
+    if (p.start && items[p.start - 1]) items[p.start - 1].status = 'in_progress';
+  }
+  showCard('Task list', items?.length ? `<div class="planCard">${items.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>` : '<div class="cmdNote">Claude hasn\'t made a task list in this chat.</div>');
+}
+async function cmdBtw(question) {
+  const sid = state.chat.session_id;
+  const c = showCard('Side question', `<div class="btwQ">${esc(question)}</div><div class="cmdNote">Asking…</div>`);
+  try {
+    const r = await api(`/api/chat/${sid}/btw`, { method: 'POST', body: JSON.stringify({ question, model: $('#replyModel').value }) });
+    if (c.classList.contains('hidden') || state.chat?.session_id !== sid) return;
+    showCard('Side question', `<div class="btwQ">${esc(question)}</div><div class="btwA">${md(r.text || '')}</div><div class="cmdNote">Not added to the chat.</div>`);
+  } catch (err) {
+    showCard('Side question', `<div class="btwQ">${esc(question)}</div><div class="cmdNote">Couldn't ask: ${esc(err.message)}</div>`);
+  }
+}
+async function cmdMemory() {
+  const sid = state.chat.session_id;
+  showCard('Memory', '<div class="cmdNote">Reading the memory files on the PC…</div>');
+  let files;
+  try { files = (await api(`/api/chat/${sid}/memory`)).files || []; } catch (err) { return showCard('Memory', `<div class="cmdNote">Couldn't read them: ${esc(err.message)}</div>`); }
+  const c = showCard('Memory', files.map((f, k) => `<div class="memFile"><div class="memHead"><b>${esc(f.label)}</b><span class="memPath">${esc(f.path)}</span><button type="button" class="linkish" data-mem-edit="${k}">${f.exists ? 'Edit' : 'Create'}</button></div>${f.exists ? `<pre class="memText">${esc(f.text.length > 4000 ? f.text.slice(0, 4000) + '\n…' : f.text)}</pre>` : '<div class="cmdNote">Not created yet.</div>'}</div>`).join('') || '<div class="cmdNote">No memory files for this folder.</div>');
+  c.querySelectorAll('[data-mem-edit]').forEach((b) => (b.onclick = () => {
+    const f = files[Number(b.dataset.memEdit)];
+    const box = b.closest('.memFile');
+    box.querySelector('.memText, .cmdNote')?.remove();
+    b.remove();
+    box.insertAdjacentHTML('beforeend', `<textarea class="memEdit" spellcheck="false"></textarea><div class="memBtns"><button type="button" class="btn primary" data-mem-save>Save</button><button type="button" class="linkish" data-mem-cancel>Cancel</button><span class="memMsg"></span></div>`);
+    const ta = box.querySelector('.memEdit'); ta.value = f.text; ta.focus();
+    box.querySelector('[data-mem-cancel]').onclick = () => cmdMemory();
+    box.querySelector('[data-mem-save]').onclick = async () => {
+      const msg = box.querySelector('.memMsg'); msg.textContent = 'Saving…';
+      try { await api(`/api/chat/${sid}/memory`, { method: 'PUT', body: JSON.stringify({ path: f.path, text: ta.value }) }); cmdMemory(); }
+      catch (err) { msg.textContent = 'Not saved: ' + err.message; }
+    };
+  }));
+}
+async function undoFileRestore(token) {
+  try {
+    const r = await api('/api/undo-files', { method: 'POST', body: JSON.stringify({ session_id: state.chat.session_id, token }) });
+    replyNotice('<b>Files back as they were</b> before you put them back. ' + esc(r.detail || ''), true);
+    return true;
+  } catch (err) { replyNotice('<b>Couldn\'t undo the files.</b> ' + esc(err.message), true); return false; }
+}
+document.addEventListener('click', (ev) => { const b = ev.target.closest('#cmdCard [data-cmd]'); if (b) { $('#cmdCard').classList.add('hidden'); pickSlash(b.dataset.cmd); } });

@@ -23,6 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles } from '../lib/pcjobs.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -283,25 +284,15 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
 
 // File checkpoints (so a later edit can put files back) are off for scripted runs unless asked for.
 const CHECKPOINT_ENV = { ...process.env, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' };
-// Claude Code's /usage: the plan's live limits. Makes no model call and costs nothing.
-function readUsage(exe, cwd) {
-  return new Promise((resolve) => {
-    const p = spawn(exe, ['-p', '--no-session-persistence', '--output-format', 'json'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '';
-    p.stdout.on('data', (d) => { out += d; });
-    p.on('error', (e) => resolve({ ok: false, detail: e.message }));
-    p.on('close', () => { try { const j = JSON.parse(out); resolve({ ok: !j.is_error, text: String(j.result || '') }); } catch { resolve({ ok: false, detail: out.slice(-300) }); } });
-    p.stdin.end('/usage');
-  });
-}
 // Put files back the way they were at a message (Claude Code's own file checkpoints), then exit.
 function restoreFilesAt(exe, sessionId, userMessageId, cwd) {
   return new Promise((resolve) => {
+    const undoReady = snapshotTracked(sessionId, cwd, CFG.projects); // a copy of the files as they are now, for Undo
     const p = spawn(exe, ['-p', '--resume', sessionId, '--rewind-files', userMessageId], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
     let out = '';
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
     p.on('error', (e) => resolve({ ok: false, detail: e.message }));
-    p.on('close', (code) => resolve({ ok: code === 0, detail: out.trim().slice(-400) }));
+    p.on('close', async (code) => resolve({ ok: code === 0, detail: out.trim().slice(-400), undo: code === 0 ? await finishSnapshot(await undoReady) : null }));
   });
 }
 // The image name of a running process (Windows), or null.
@@ -365,17 +356,26 @@ async function takeOver(sessionId, { answering = false } = {}) {
 async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
-  // The plan's live usage limits (Claude Code's /usage).
-  if (job.kind === 'usage') {
-    const r = await readUsage(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', os.homedir());
-    await send({ type: 'chatlens_usage', ...r });
+  // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore.
+  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files') {
+    const exe = fs.existsSync(CFG.claude) ? CFG.claude : 'claude';
+    let r;
+    try {
+      r = job.kind === 'usage' ? await readUsage(exe)
+        : job.kind === 'btw' ? await askBtw(exe, job)
+        : job.kind === 'memory' ? await readMemory(job.cwd)
+        : job.kind === 'memory-save' ? await saveMemory(job.cwd, job.path, job.text)
+        : await undoFiles(job.token);
+    } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
+    await send({ type: 'chatlens_job_result', kind: job.kind, ...r });
+    log('job', job.id, job.kind, r.ok ? 'done' : 'failed: ' + (r.detail || ''));
     return send({ type: 'chatlens_exit', code: 0 });
   }
   // Put files back the way they were at one of your messages (code-only rewind).
   if (job.kind === 'rewind-files') {
     const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.user, job.cwd);
     log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.user, r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
     return send({ type: 'chatlens_exit', code: 0 });
   }
   // Restart the desktop app so its open chats show what ChatLens added.
@@ -428,12 +428,12 @@ async function runJob(ch, job) {
   if (!job.newSession && job.restoreAt) {
     const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.restoreAt, job.cwd);
     log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.restoreAt, r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
   }
   if (job.newSession && job.fork?.restoreFiles) {
     const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
     log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail });
+    await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
   }
   log('job', job.id, job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
   const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', cliArgs(job, extraDirs, images.length > 0), { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
