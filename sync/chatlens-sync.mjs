@@ -23,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles } from '../lib/pcjobs.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles } from '../lib/pcjobs.mjs';
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -209,7 +209,7 @@ async function liveSessions() {
       const j = JSON.parse(await fsp.readFile(path.join(CFG.sessions, n), 'utf8'));
       if (!j.sessionId || !pidAlive(j.pid)) continue;
       out.push({ sessionId: j.sessionId, name: j.name || null, status: j.status || null, updatedAt: j.updatedAt || null,
-        statusUpdatedAt: j.statusUpdatedAt || null, entrypoint: j.entrypoint || null, kind: j.kind || null });
+        statusUpdatedAt: j.statusUpdatedAt || null, waitingFor: j.waitingFor || null, entrypoint: j.entrypoint || null, kind: j.kind || null });
     } catch { /* mid-write */ }
   }
   out.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
@@ -263,7 +263,7 @@ function stdinFor(prompt, images) {
   content.push({ type: 'text', text: prompt || 'See the attached image' + (images.length > 1 ? 's.' : '.') });
   return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 }
-function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode }, extraDirs = [], streamIn = false) {
+function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullTools, permission, ultracode, fast }, extraDirs = [], streamIn = false) {
   // fork: an edited message. Continue the original chat from just before it, as this new session.
   const start = newSession && fork?.from && fork?.at ? ['--resume', fork.from, '--fork-session', '--session-id', sessionId, '--resume-session-at', fork.at]
     : newSession ? ['--session-id', sessionId]
@@ -277,7 +277,8 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
   else a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Glob Grep WebSearch WebFetch');
   if (streamIn) a.push('--input-format', 'stream-json');
   // Ultracode is a setting; the "ultracode" word in a -p prompt does not switch it on.
-  if (ultracode) a.push('--settings', JSON.stringify({ ultracode: true }));
+  // So is Fast mode: a -p run only uses it when the settings passed in turn it on.
+  if (ultracode || fast) a.push('--settings', JSON.stringify({ ...(ultracode ? { ultracode: true } : {}), ...(fast ? { fastMode: true } : {}) }));
   for (const d of extraDirs) a.push('--add-dir', d); // so Claude may read attached files
   return a;
 }
@@ -356,8 +357,8 @@ async function takeOver(sessionId, { answering = false } = {}) {
 async function runJob(ch, job) {
   const send = (obj) => ch.request({ op: 'event', job: job.id }, Buffer.from(JSON.stringify(obj) + '\n')).catch(() => {});
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
-  // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore.
-  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files') {
+  // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions.
+  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files') {
     const exe = fs.existsSync(CFG.claude) ? CFG.claude : 'claude';
     let r;
     try {
@@ -365,10 +366,11 @@ async function runJob(ch, job) {
         : job.kind === 'btw' ? await askBtw(exe, job)
         : job.kind === 'memory' ? await readMemory(job.cwd)
         : job.kind === 'memory-save' ? await saveMemory(job.cwd, job.path, job.text)
+        : job.kind === 'list-files' ? await listFiles(job.cwd, job.query, job.limit)
         : await undoFiles(job.token);
     } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
     await send({ type: 'chatlens_job_result', kind: job.kind, ...r });
-    log('job', job.id, job.kind, r.ok ? 'done' : 'failed: ' + (r.detail || ''));
+    if (job.kind !== 'list-files' || !r.ok) log('job', job.id, job.kind, r.ok ? 'done' : 'failed: ' + (r.detail || '')); // file lists come with each @ keystroke
     return send({ type: 'chatlens_exit', code: 0 });
   }
   // Put files back the way they were at one of your messages (code-only rewind).
