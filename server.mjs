@@ -76,15 +76,21 @@ function parseUsageText(text) {
     .filter((m) => m[1] !== 'all models').map((m) => ({ name: m[1], utilization: Number(m[2]) / 100, resetsLabel: m[3].trim() }));
   return five || week ? { five_hour: five, seven_day: week, extra, at: new Date().toISOString(), live: true } : null;
 }
+// A small job on the PC (usage, /btw, /memory, undo); resolves with its result line.
+async function pcJob(job) {
+  let got = null;
+  await runOnPc({ id: crypto.randomUUID(), ...job }, { onLine: (o) => { if (o.type === 'chatlens_job_result') got = o; }, onStatus: () => {} });
+  return got || { ok: false, detail: 'The PC did not answer.' };
+}
 let usageFetch = null, usageFetchedAt = 0;
 function refreshLiveUsage() {
   if (usageFetch || Date.now() - usageFetchedAt < 60e3) return;
   usageFetchedAt = Date.now();
   let got = null;
-  usageFetch = runOnPc({ id: crypto.randomUUID(), kind: 'usage', pcId: 'default' }, { onLine: (o) => { if (o.type === 'chatlens_usage') got = o; }, onStatus: () => {} })
-    .then(() => {
+  usageFetch = pcJob({ kind: 'usage', pcId: 'default' })
+    .then((got) => {
       const u = got?.ok && parseUsageText(got.text || '');
-      if (u) { usage = u; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
+      if (u) { usage = { ...u, plan: got.plan || null }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
     }, () => {})
     .finally(() => { usageFetch = null; });
 }
@@ -589,7 +595,45 @@ async function handle(req, res) {
       await runOnPc({ id: crypto.randomUUID(), kind: 'rewind-files', sessionId: s.id, user: body.message_uuid, cwd: s.cwd, pcId: s.pc || 'default' },
         { onLine: (o) => { if (o.type === 'chatlens_files_restored') result = o; }, onStatus: () => {} });
     } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
-    return json(res, result?.ok ? 200 : 409, result?.ok ? { ok: true, detail: result.detail } : { error: result?.detail || 'The PC did not say whether it worked.' });
+    return json(res, result?.ok ? 200 : 409, result?.ok ? { ok: true, detail: result.detail, undo: result.undo || null } : { error: result?.detail || 'The PC did not say whether it worked.' });
+  }
+  // Undo "put files back": the PC kept a copy of the files from just before.
+  if (p === '/api/undo-files' && req.method === 'POST') {
+    const body = await readBody(req);
+    const s = index.get(String(body.session_id || ''));
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    if (!UUID.test(body.token || '')) return json(res, 400, { error: 'bad undo id' });
+    try {
+      const r = await pcJob({ kind: 'undo-files', token: body.token, pcId: s.pc || 'default' });
+      return json(res, r.ok ? 200 : 409, r.ok ? { ok: true, detail: r.detail } : { error: r.detail });
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
+  }
+  // /btw: a side question about a chat; nothing is added to it.
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/btw$/)) && req.method === 'POST') {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    const body = await readBody(req);
+    const question = String(body.question || '').trim().slice(0, 20000);
+    if (!question) return json(res, 400, { error: 'Ask a question after /btw.' });
+    const model = MODELS.some((x) => x.id === body.model) ? body.model : undefined;
+    try {
+      const r = await pcJob({ kind: 'btw', sessionId: s.id, cwd: s.cwd, question, model, pcId: s.pc || 'default' });
+      return json(res, r.ok ? 200 : 409, r.ok ? { ok: true, text: r.text } : { error: r.detail });
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
+  }
+  // /memory: the CLAUDE.md and memory files Claude Code loads for this chat's folder.
+  if ((m = p.match(/^\/api\/chat\/([\w-]+)\/memory$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    try {
+      if (req.method === 'PUT') {
+        const body = await readBody(req);
+        const r = await pcJob({ kind: 'memory-save', cwd: s.cwd, path: String(body.path || ''), text: String(body.text ?? ''), pcId: s.pc || 'default' });
+        return json(res, r.ok ? 200 : 409, r.ok ? { ok: true, detail: r.detail } : { error: r.detail });
+      }
+      const r = await pcJob({ kind: 'memory', cwd: s.cwd, pcId: s.pc || 'default' });
+      return json(res, r.ok ? 200 : 409, r.ok ? { files: r.files } : { error: r.detail });
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
   }
   if (p === '/api/new-chat' && req.method === 'POST') {
     const body = await readBody(req);

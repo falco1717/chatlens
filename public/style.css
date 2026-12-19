@@ -657,3 +657,23 @@ a.kv.link:hover { background: var(--panel2); }
 .usagePop .ubar { height: 4px; margin: 6px 0 0; }
 .usagePop .ubar i { background: #3b82f6; }
 .iconBtn.copied { color: #22c55e; }
+
+/* ChatLens's own / commands */
+.cmdCard { max-height: 55vh; overflow: auto; }
+.cmdCard .cmdHead { margin-bottom: 8px; }
+.cmdCard .cmdRow { display: flex; gap: 10px; align-items: baseline; padding: 2px 0; }
+.cmdCard .cmdRow button { min-width: 150px; text-align: left; }
+.cmdCard .cmdRow span, .cmdCard .cmdNote, .cmdCard .memPath { color: var(--muted); font-size: 12.5px; }
+.cmdCard .cmdSub { margin: 10px 0 4px; font-weight: 600; }
+.cmdCard .cmdNote { margin-top: 8px; }
+.cmdCard .cmdTable th { text-align: left; font-weight: 500; color: var(--muted); padding: 2px 16px 2px 0; vertical-align: top; }
+.cmdCard .cmdTable td { word-break: break-all; }
+.cmdCard .btwQ { color: var(--muted); margin-bottom: 6px; }
+.cmdCard .memFile { border-top: 1px solid var(--border); padding: 8px 0; }
+.cmdCard .memFile:first-child { border-top: 0; padding-top: 0; }
+.cmdCard .memHead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.cmdCard .memHead .memPath { flex: 1; word-break: break-all; }
+.cmdCard .memText { max-height: 200px; overflow: auto; white-space: pre-wrap; font-size: 12.5px; margin: 6px 0 0; }
+.cmdCard .memEdit { width: 100%; min-height: 220px; margin-top: 6px; font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
+.cmdCard .memBtns { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
+.cmdCard .memMsg { color: var(--muted); font-size: 12.5px; }
