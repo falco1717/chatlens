@@ -1418,7 +1418,7 @@ function setView(v) {
 function openClaude(tab = 'assistant') {
   setSideTab(tab);
   if (tab === 'assistant') $('#claudeDot').classList.add('hidden');
-  if (mqDesktop.matches) return;
+  if (mqDesktop.matches) return setSideHidden(false);
   if (mqPhone.matches) document.body.dataset.view = 'claude';
   else document.body.classList.add('claude-open');
   // Let the phone/browser back button close Claude.
@@ -1431,7 +1431,17 @@ function closeClaude(fromPop) {
   if (!fromPop && history.state?.claude) history.back();
 }
 window.addEventListener('popstate', (e) => { if (!e.state?.claude && claudeIsOpen()) closeClaude(true); });
-document.querySelectorAll('.openClaude').forEach((b) => (b.onclick = () => openClaude(b.classList.contains('big') ? 'assistant' : state.sideTab)));
+document.querySelectorAll('.openClaude').forEach((b) => (b.onclick = () => (b.id === 'btnPanel' && mqDesktop.matches ? setSideHidden(!state.sideHidden) : openClaude(b.classList.contains('big') ? 'assistant' : state.sideTab))));
+// On a wide screen the header's panel button hides or shows the side panel (remembered), like the app's.
+state.sideHidden = ls.get('sideHidden', false);
+function setSideHidden(on) {
+  state.sideHidden = on;
+  ls.set('sideHidden', on);
+  document.body.classList.toggle('side-hidden', on);
+  $('#btnPanel').setAttribute('aria-pressed', String(!on));
+  $('#btnPanel').title = on ? 'Show the side panel' : 'Hide the side panel';
+}
+setSideHidden(state.sideHidden);
 $('#btnCloseClaude').onclick = () => closeClaude();
 $('#scrim').onclick = () => closeClaude();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('claude-open')) closeClaude(); });
