@@ -478,7 +478,7 @@ function busyHint() {
   if (promptHist) return;
   const has = !!$('#reply').value.trim();
   // With a card open, Esc and Ctrl+Enter from the empty box answer the card (they don't stop Claude).
-  const kind = $('#promptDock .promptCard')?.dataset.kind;
+  const kind = $('#promptDock .promptCard, #planDock .promptCard')?.dataset.kind;
   const cardHint = kind === 'permission' ? 'Esc to deny, Ctrl+Enter to allow' : kind === 'plan' ? 'Esc to revise the plan, Ctrl+Enter to accept' : kind ? 'Ctrl+Enter to answer' : '';
   setComposerHint(!replyBusy() ? '' : has ? 'Enter to send, Ctrl+Enter to queue for later' : cardHint || (queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop'));
 }
@@ -520,7 +520,7 @@ function editLastMessage() {
   document.getElementById('e' + e.i)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 // A card answering Claude (permission, question, plan) has its own Esc.
-const cardOpen = () => !!document.querySelector('#promptDock .promptCard');
+const cardOpen = () => !!document.querySelector('#promptDock .promptCard, #planDock .promptCard');
 
 // ---------------- keys inside the box ----------------
 document.addEventListener('keydown', (e) => {
