@@ -877,8 +877,8 @@ function updateLivePill() {
   updateDock(); regroup(); renderDetails();
   if (l?.status !== 'busy') suggestSoon();
   if (typeof panesRefreshSoon === 'function') panesRefreshSoon();
-  // While it works, the spinner beside the title says so (like the desktop app); no pill too.
-  if (!l || l.status === 'busy') { pill?.remove(); return; }
+  // While it works (or a reply from here runs), the spinner beside the title says so (like the desktop app); no pill too.
+  if (!l || l.status === 'busy' || (typeof replyBusy === 'function' && replyBusy())) { pill?.remove(); return; }
   if (!pill) { pill = document.createElement('span'); pill.id = 'livePill'; $('#chatTitle').prepend(pill); }
   pill.className = `livePill ${l.status === 'busy' ? '' : 'idle'}`;
   pill.innerHTML = `${liveDot(l)}${l.status === 'busy' ? 'Working' : (l.desktop ? 'Open in desktop' : 'Running')}`;
@@ -1659,6 +1659,7 @@ function setReplyBusy(busy) {
   updateSendButton();
   setReplyPlaceholder();
   renderHeaderExtras(); // the header's working spinner
+  if (busy) $('#livePill')?.remove(); // (the spinner says it; no "Running" pill too)
 }
 // While Claude works: an empty box makes the button Stop; with text it sends it into the running reply.
 function updateSendButton() {
@@ -2677,10 +2678,10 @@ function promptDetail(q) {
   return json && json !== '{}' ? `<pre class="pcCmd">${esc(json.length > 3000 ? json.slice(0, 3000) + '\n…' : json)}</pre>` : '';
 }
 const kbds = (...keys) => `<span class="kbds">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span>`;
-const menuItem = (act, label, keys = '', desc = '') => `<button type="button" role="menuitem" data-act="${act}"><span class="miText"><span>${label}</span>${desc ? `<span class="desc">${desc}</span>` : ''}</span>${keys}</button>`;
 // A card's key as set in Settings → Keyboard shortcuts (the first one), as text and as key caps.
 const cardKey = (id) => cardKeys(id)[0] || '';
 const cardKbds = (id) => { const k = cardKey(id); return k ? kbds(...k.split('+').map((x) => (x === 'Enter' ? '⏎' : esc(x)))) : ''; };
+const menuItem = (act, label, keys = '', desc = '') => `<button type="button" role="menuitem" data-act="${act}"><span class="miText"><span>${label}</span>${desc ? `<span class="desc">${desc}</span>` : ''}</span>${keys}</button>`;
 // The white primary button with its key hints, and ▾ for the other choices.
 function splitHTML(main, items, aria) {
   return `<span class="split"><button type="button" class="white" data-act="${main.act}" title="${esc(main.title)}">${main.label}${main.keys}</button><button type="button" class="white caret" data-act="menu" aria-label="${aria}" aria-haspopup="menu"><svg><use href="#i-down"/></svg></button><span class="promptMenu hidden" role="menu">${items}</span></span>`;

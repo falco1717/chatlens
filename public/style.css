@@ -512,7 +512,7 @@ details.askedRow[open] summary svg { transform: none; }
 .qCard .decQ + .decQ { margin-top: 0; }
 /* light theme: the primary button is dark instead of white */
 @media (prefers-color-scheme: light) {
-  :root { --need-ink: #b4600c; }
+  :root { --need-ink: #b4600c; --card-raise: var(--panel); } /* a white question card on the light page */
   .promptFoot .split, .promptFoot button.white, .qBtn[data-act="next"] { background: #1f1e1c; color: #fff; }
   .promptFoot .split > button { color: #fff; }
   .promptFoot .split > button:hover { background: rgba(255, 255, 255, .1); }
@@ -1420,7 +1420,7 @@ input.sbRename { flex: 1; min-width: 0; font: inherit; padding: 3px 7px; border-
 /* the line under the box: folder and PC left; model, mode chip and usage bar right */
 #replyBar .cbMeta { gap: 4px; margin-top: 7px; padding: 0 2px; font-size: 13px; }
 #replyBar .cbMeta .asMe { display: none !important; }
-#replyBar .envChip { color: var(--text); gap: 6px; padding: 2px 6px; flex-shrink: 1; }
+#replyBar .envChip { color: var(--text); gap: 6px; padding: 2px 6px; flex-shrink: 0; max-width: 30%; } /* the hint gives way first */
 #replyBar .envChip span { overflow: hidden; text-overflow: ellipsis; }
 #replyBar .envChip svg { width: 15px; height: 15px; color: var(--text); }
 #replyBar .pcChip { margin-left: 6px; }
@@ -1442,7 +1442,7 @@ input.sbRename { flex: 1; min-width: 0; font: inherit; padding: 3px 7px; border-
 .usageBar.crit i { background: #e5484d; }
 .usageBar:hover { outline: 3px solid var(--panel2); }
 @media (max-width: 759px) {
-  #replyBar .envChip { display: inline-flex; }
+  #replyBar .envChip { display: inline-flex; flex-shrink: 1; max-width: none; }
   #replyBar .pcChip { display: none; }
   #replyBar .cbMeta { gap: 2px; font-size: 12.5px; }
   .metaBtn { padding: 0 5px; font-size: 12.5px; }
@@ -1707,3 +1707,10 @@ input.tgl:focus-visible { outline: 2px solid var(--toggle-on); outline-offset: 2
 .gAct { color: var(--text); }
 .gAct svg { width: 17px; height: 17px; }
 body.show-keys .item.sbRow[data-key] .sbTail { margin-right: 22px; }
+/* with the side panel docked, Changes lives there (and in Views); the header keeps title and … */
+@media (min-width: 1180px) { #btnChanges { display: none !important; } }
+/* "Proposed plan “…” ›" stays on one line; a long title ends in … */
+.planLine { max-width: 100%; }
+.planLine .alVerb { white-space: nowrap; flex-shrink: 0; }
+.planLine .alVerb + .alVerb { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.planLine svg { flex-shrink: 0; }
