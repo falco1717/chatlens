@@ -58,6 +58,16 @@
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-views" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4.5v15M12 12h8.5" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <!-- settings navigation -->
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20c.8-3.6 3.8-5.5 7.5-5.5s6.7 1.9 7.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 12V7.5M12 12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.3 0 1.8-.9 1.5-1.8-.4-1.2.3-2.2 1.6-2.2H17a3.5 3.5 0 0 0 3.5-3.5c0-5-3.8-9.5-8.5-9.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="8" cy="11" r="1.2" fill="currentColor"/><circle cx="11" cy="7.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2H5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20.5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 5l-3 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 20h7M12 16.5V20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-pcs" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 18h6M9 14v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="17" y="7" width="4" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M6 13.5h1M17 13.5h1M9.5 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
   <div id="app">
@@ -262,76 +272,107 @@
     <input type="file" id="filePicker" multiple hidden>
     <div id="dropHint" class="dropHint hidden">Drop files to attach</div>
 
-    <!-- Settings -->
-    <div id="settings" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <div class="sheetBox">
-        <div class="sheetHead">
+    <!-- Settings: a modal with a left nav, like the desktop app's (Account, Usage, Appearance,
+         Notifications, Code, Desktop app → Keyboard shortcuts), then ChatLens's own pages. -->
+    <div id="settings" class="sheet setModal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="sheetBox setBox">
+        <div class="sheetHead setHead">
+          <button type="button" id="setNavBack" class="icon onlyPhone setNavBack hidden" aria-label="All settings"><svg><use href="#i-back"/></svg></button>
           <h3 id="settingsTitle">Settings</h3>
           <button id="btnCloseSettings" class="icon" aria-label="Close settings"><svg><use href="#i-close"/></svg></button>
         </div>
-        <section>
-          <h4>Claude account</h4>
-          <div id="acctStatus" class="acctStatus">Checking…</div>
-          <ol class="steps">
-            <li>On any computer with Claude Code, run <code>claude setup-token</code> and sign in with your Claude account.</li>
-            <li>Copy the token it prints (it starts with <code>sk-ant-oat01-</code>) and paste it below.</li>
-          </ol>
-          <form id="acctForm" autocomplete="off">
-            <input id="acctToken" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="sk-ant-oat01-…" aria-label="Claude token">
-            <div class="acctButtons">
-              <button type="submit" id="acctSave" class="primary">Save and test</button>
-              <button type="button" id="acctRemove" class="hidden">Remove saved token</button>
-            </div>
-            <div id="acctMsg" class="acctMsg"></div>
-          </form>
-          <p class="muted small">The token is kept on the ChatLens server only and is never shown again. ChatLens's assistant uses it. Chats you continue on your PC use that PC's own Claude login.</p>
-        </section>
-        <section>
-          <h4>Claude desktop app</h4>
-          <p class="muted small">The desktop app keeps each open chat in memory, so messages you "Send as me" from here only show in its window after it reloads: when you next send a message there, or when it restarts.</p>
-          <label class="pill"><input type="checkbox" id="autoRefreshDesktop"> Restart the desktop app after "Send as me"</label>
-          <p class="muted small">It waits until no chat in the desktop app is busy. A restart closes the window and stops background commands still running in other chats, and a half-typed message there is lost.</p>
-          <button type="button" id="refreshDesktopNow">Restart the desktop app now</button>
-          <label class="pill"><input type="checkbox" id="addToDesktop"> Add chats started here (New chat) to the desktop app</label>
-          <p class="muted small">After a new chat's first reply, the desktop app imports it into its sidebar and opens on it.</p>
-          <div id="refreshDesktopStatus" class="muted small"></div>
-        </section>
-        <section id="notifySection">
-          <h4>Notifications</h4>
-          <label class="pill"><input type="checkbox" id="notifyBanners"> Show notifications in this browser</label>
-          <div id="notifyPermMsg" class="muted small"></div>
-          <label class="setRow"><span><b>Permission requests</b><small>Claude needs your approval to use a tool.</small></span>
-            <select data-notify="permission"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
-          <label class="setRow"><span><b>Questions</b><small>Claude is asking you to choose between options.</small></span>
-            <select data-notify="question"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
-          <label class="setRow"><span><b>Task complete</b><small>When Claude finishes or is waiting for your input.</small></span>
-            <select data-notify="idle"><option value="off">Off</option><option value="banner">Banners</option></select></label>
-          <label class="setRow"><span><b>Notification sound</b><small>Plays when a notification appears.</small></span>
-            <select id="notifySound"><option value="system">System sound</option><option value="none">None</option></select></label>
-          <p class="muted small">For chats you aren't looking at, including ones running in the desktop app. The badge is a count in this tab's title, like "(2) ChatLens", until you open those chats. Banners need the switch above and keep this page open in a tab; clicking one opens the chat.</p>
-        </section>
-        <section>
-          <h4>Transcript</h4>
-          <label class="pill"><input type="checkbox" id="setNextSteps"> Summary and next steps</label>
-          <p class="muted small">Show Claude's short summary and suggested next steps after Claude finishes.</p>
-          <label class="setRow"><span>Default transcript view</span><select id="setView">
-            <option value="normal">Normal</option><option value="focus">Focus</option><option value="thinking">Thinking</option><option value="verbose">Verbose</option>
-          </select></label>
-          <label class="setRow"><span>Transcript width</span><select id="setWidth">
-            <option value="narrow">Narrow</option><option value="medium">Medium</option><option value="wide">Wide</option>
-          </select></label>
-        </section>
-        <section id="pcsSection" class="hidden">
-          <h4>PCs</h4>
-          <div id="pcList" class="pcList"></div>
-          <button type="button" id="pcAdd" class="primary">Add a PC</button>
-          <div id="pcPair" class="pcPair hidden">
-            <p>On the PC you want to attach, open <b>PowerShell</b> and run this once:</p>
-            <div class="cmdBox"><code id="pcCmd"></code><button type="button" id="pcCopy">Copy</button></div>
-            <p class="muted small" id="pcPairNote"></p>
-            <p class="muted small">It needs Node.js 20+ on that PC (and Claude Code signed in there, for continuing chats). It installs a small agent that starts at sign-in and connects out to this ChatLens over HTTPS; nothing needs to be opened on that PC's network.</p>
+        <div class="setBody">
+          <nav class="setNav" aria-label="Settings sections">
+            <label class="setSearch"><svg><use href="#i-search"/></svg><input id="setSearch" type="search" placeholder="Search" aria-label="Search settings" autocomplete="off"></label>
+            <button type="button" data-page="account"><svg><use href="#i-user"/></svg><span>Account</span></button>
+            <button type="button" data-page="usage"><svg><use href="#i-gauge"/></svg><span>Usage</span></button>
+            <hr>
+            <button type="button" data-page="appearance"><svg><use href="#i-palette"/></svg><span>Appearance</span></button>
+            <button type="button" data-page="notifications"><svg><use href="#i-bell"/></svg><span>Notifications</span></button>
+            <hr>
+            <button type="button" data-page="code"><svg><use href="#i-code"/></svg><span>Code</span></button>
+            <hr>
+            <button type="button" data-page="desktop"><svg><use href="#i-monitor"/></svg><span>Desktop app</span></button>
+            <hr class="pcsOnly">
+            <button type="button" data-page="pcs" class="pcsOnly"><svg><use href="#i-pcs"/></svg><span>PCs</span></button>
+          </nav>
+          <div class="setPages">
+            <div id="setNoMatch" class="setNoMatch hidden"></div>
+            <section class="setPage" data-page="account" data-title="Account">
+              <h4>Claude account</h4>
+              <div id="acctStatus" class="acctStatus">Checking…</div>
+              <ol class="steps">
+                <li>On any computer with Claude Code, run <code>claude setup-token</code> and sign in with your Claude account.</li>
+                <li>Copy the token it prints (it starts with <code>sk-ant-oat01-</code>) and paste it below.</li>
+              </ol>
+              <form id="acctForm" autocomplete="off">
+                <input id="acctToken" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="sk-ant-oat01-…" aria-label="Claude token">
+                <div class="acctButtons">
+                  <button type="submit" id="acctSave" class="primary">Save and test</button>
+                  <button type="button" id="acctRemove" class="hidden">Remove saved token</button>
+                </div>
+                <div id="acctMsg" class="acctMsg"></div>
+              </form>
+              <p class="muted small">The token is kept on the ChatLens server only and is never shown again. ChatLens's assistant uses it. Chats you continue on your PC use that PC's own Claude login.</p>
+            </section>
+            <section class="setPage" data-page="usage" data-title="Usage">
+              <h4>Plan usage limits</h4>
+              <div id="setUsage" class="setUsage muted small">Loading…</div>
+            </section>
+            <section class="setPage" data-page="appearance" data-title="Appearance">
+              <h4>Transcript</h4>
+              <label class="setRow"><span><b>Transcript width</b><small>How wide the conversation column is.</small></span><select id="setWidth">
+                <option value="narrow">Narrow</option><option value="medium">Medium</option><option value="wide">Wide</option>
+              </select></label>
+            </section>
+            <section id="notifySection" class="setPage" data-page="notifications" data-title="Notifications">
+              <h4>Notifications</h4>
+              <label class="setRow"><span><b>Show notifications in this browser</b><small id="notifyPermMsg"></small></span><input type="checkbox" class="tgl" id="notifyBanners"></label>
+              <label class="setRow"><span><b>Permission requests</b><small>Claude needs your approval to use a tool.</small></span>
+                <select data-notify="permission"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
+              <label class="setRow"><span><b>Questions</b><small>Claude is asking you to choose between options.</small></span>
+                <select data-notify="question"><option value="off">Off</option><option value="badge">Badge only</option><option value="banner">Banners</option></select></label>
+              <label class="setRow"><span><b>Task complete</b><small>When Claude finishes or is waiting for your input.</small></span>
+                <select data-notify="idle"><option value="off">Off</option><option value="banner">Banners</option></select></label>
+              <label class="setRow"><span><b>Notification sound</b><small>Plays when a notification appears.</small></span>
+                <select id="notifySound"><option value="system">System sound</option><option value="none">None</option></select></label>
+              <p class="muted small">For chats you aren't looking at, including ones running in the desktop app. The badge is a count in this tab's title, like "(2) ChatLens", until you open those chats. Banners need the switch above and keep this page open in a tab; clicking one opens the chat.</p>
+            </section>
+            <section class="setPage" data-page="code" data-title="Code">
+              <h4>Your setup</h4>
+              <div class="setRow"><span><b>Personal instructions <i class="setBadge">Local only</i></b></span><button type="button" id="setPersonal" class="setBtn">Edit</button></div>
+              <label class="setRow hidden" id="setAutoMemoryRow"><span><b>Auto memory <i class="setBadge">Local only</i></b><small>Claude saves and uses notes on this computer, including in the terminal.</small></span><input type="checkbox" class="tgl" id="setAutoMemory" disabled></label>
+              <h4>Claude Code</h4>
+              <label class="setRow"><span><b>Label sessions by status</b><small>Shows each session's status and latest summary under its name in the sidebar.</small></span><input type="checkbox" class="tgl" id="setStatusLabels"></label>
+              <div class="setRow"><span><b>Default transcript view</b></span>
+                <div id="setViewSeg" class="setSeg" role="radiogroup" aria-label="Default transcript view"><button type="button" role="radio" data-v="normal">Normal</button><button type="button" role="radio" data-v="focus">Focus</button><button type="button" role="radio" data-v="thinking">Thinking</button><button type="button" role="radio" data-v="verbose">Verbose</button></div>
+                <select id="setView" class="hidden" aria-hidden="true" tabindex="-1"><option value="normal">Normal</option><option value="focus">Focus</option><option value="thinking">Thinking</option><option value="verbose">Verbose</option></select>
+              </div>
+              <label class="setRow"><span><b>Prompt suggestions <i class="setBadge">Local only</i></b><small>Adds a little to your usage.</small></span><input type="checkbox" class="tgl" id="setSuggest"></label>
+              <label class="setRow"><span><b>Summary and next steps <i class="setBadge">Local only</i></b></span><input type="checkbox" class="tgl" id="setNextSteps"></label>
+            </section>
+            <section class="setPage" data-page="desktop" data-title="Desktop app">
+              <h4>Desktop app</h4>
+              <button type="button" class="setRow setLink" id="setOpenKeys"><span><b>Keyboard shortcuts</b><small>Rebind keys, or send with Ctrl+Enter.</small></span><svg><use href="#i-right"/></svg></button>
+              <h4>Claude desktop app</h4>
+              <label class="setRow"><span><b>Add chats started here to the desktop app</b><small>After a new chat's first reply, the desktop app imports it into its sidebar and opens on it.</small></span><input type="checkbox" class="tgl" id="addToDesktop"></label>
+              <label class="setRow"><span><b>Restart the desktop app after "Send as me"</b><small>The desktop app keeps each open chat in memory, so messages you "Send as me" from here only show in its window after it reloads. It waits until no chat there is busy; a restart stops background commands still running in other chats, and a half-typed message there is lost.</small></span><input type="checkbox" class="tgl" id="autoRefreshDesktop"></label>
+              <div class="setRow"><span><b>Restart the desktop app now</b><small id="refreshDesktopStatus"></small></span><button type="button" id="refreshDesktopNow" class="setBtn">Restart</button></div>
+            </section>
+            <section class="setPage keysPage" data-page="shortcuts" data-title="Keyboard shortcuts" data-parent="desktop"></section>
+            <section id="pcsSection" class="setPage hidden" data-page="pcs" data-title="PCs">
+              <h4>PCs</h4>
+              <div id="pcList" class="pcList"></div>
+              <button type="button" id="pcAdd" class="primary">Add a PC</button>
+              <div id="pcPair" class="pcPair hidden">
+                <p>On the PC you want to attach, open <b>PowerShell</b> and run this once:</p>
+                <div class="cmdBox"><code id="pcCmd"></code><button type="button" id="pcCopy">Copy</button></div>
+                <p class="muted small" id="pcPairNote"></p>
+                <p class="muted small">It needs Node.js 20+ on that PC (and Claude Code signed in there, for continuing chats). It installs a small agent that starts at sign-in and connects out to this ChatLens over HTTPS; nothing needs to be opened on that PC's network.</p>
+              </div>
+            </section>
           </div>
-        </section>
+        </div>
       </div>
     </div>
 
@@ -345,5 +386,6 @@
   <script src="/app.js"></script>
   <script src="/panes.js"></script>
   <script src="/composer.js"></script>
+  <script src="/settings.js"></script>
 </body>
 </html>

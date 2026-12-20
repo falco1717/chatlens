@@ -278,13 +278,14 @@ function attach(req, res, t, from) {
 
 // ---------- helpers ----------
 // Pages compare this with the build they loaded and reload themselves after a deploy.
-const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'settings.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
 const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATIC = {
   '/': path.join(ROOT, 'public', 'index.html'),
   '/app.js': path.join(ROOT, 'public', 'app.js'),
   '/composer.js': path.join(ROOT, 'public', 'composer.js'),
   '/panes.js': path.join(ROOT, 'public', 'panes.js'),
+  '/settings.js': path.join(ROOT, 'public', 'settings.js'),
   '/style.css': path.join(ROOT, 'public', 'style.css'),
   '/icon.svg': path.join(ROOT, 'public', 'icon.svg'),
   '/manifest.webmanifest': path.join(ROOT, 'public', 'manifest.webmanifest'),
@@ -978,7 +979,7 @@ async function handle(req, res) {
         return json(res, r.ok ? 200 : 409, r.ok ? { ok: true, detail: r.detail } : { error: r.detail });
       }
       const r = await pcJob({ kind: 'memory', cwd: s.cwd, pcId: s.pc || 'default' });
-      return json(res, r.ok ? 200 : 409, r.ok ? { files: r.files } : { error: r.detail });
+      return json(res, r.ok ? 200 : 409, r.ok ? { files: r.files, auto_memory: r.autoMemory } : { error: r.detail });
     } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
   }
   if (p === '/api/new-chat' && req.method === 'POST') {
