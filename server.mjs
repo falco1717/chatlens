@@ -323,7 +323,7 @@ function viewEntry(m) {
     e.text = m.text; e.error = m.error || undefined;
     // Thinking: how long it took and its first line; the rest is fetched when opened.
     if (m.thought) e.think = { ms: m.thinkMs || 0, head: (m.thinking || '').trim().split('\n')[0].slice(0, 160), len: (m.thinking || '').length };
-    if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
+    if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, failed: t.failed || undefined, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
   } else if (m.role === 'tool') {
     e.text = clip(m.text, 400); e.more = m.text.length > 400 || undefined; e.isError = m.isError || undefined; e.toolUseId = m.toolUseId || undefined;
   } else if (m.role === 'user') {

@@ -366,7 +366,7 @@ function buildEntry(e, prefix = 'e', sid = '') {
       const act = document.createElement('div');
       act.className = 'entry act calls';
       act.id = prefix + e.i + 't';
-      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input), t.push ? 1 : 0, toolDesc(t)]));
+      act.dataset.tools = JSON.stringify(tools.map((t) => [t.name, inputLabel(t.input), t.push ? 1 : 0, toolDesc(t), t.failed ? 1 : 0]));
       const stats = tools.filter((t) => t.stat).map((t) => ({ ...t.stat, name: t.name, i: e.i, k: e.tools.indexOf(t) }));
       if (stats.length) { act.dataset.stats = JSON.stringify(stats); act.dataset.sid = sid; }
       act.innerHTML = tools.map((t) => `<details class="tool"><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(t.input))}</summary><pre>${esc(prettyJSON(t.input))}</pre>${t.more ? `<button class="more" data-full="${e.i}">Load full input</button>` : ''}</details>`).join('');
@@ -464,9 +464,11 @@ const lowerFirst = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(
 function activityLabel(calls, resultEls = [], stats = []) {
   const n = new Map(), others = new Map(), files = new Map();
   for (const c of calls) {
-    const [name, label] = c;
+    const [name, label, , , failed] = c;
     const k = rollupKind(name);
     if (k === 'skip') continue;
+    // A denied or failed edit made nothing: it counts as blocked or failed below, not as a file.
+    if (failed && (k === 'create' || k === 'edit')) continue;
     if (k === 'other') others.set(name, (others.get(name) || 0) + 1);
     else n.set(k, (n.get(k) || 0) + 1);
     if (k === 'create' || k === 'edit') files.set(k, [...(files.get(k) || []), baseName(label)]);
@@ -485,12 +487,14 @@ function activityLabel(calls, resultEls = [], stats = []) {
   let s = phrases.slice(0, 3).map((p, i) => (i ? lowerFirst(p) : p)).join(', ');
   if (!s && otherCount) { s = others.size === 1 ? `Used ${toolName([...others.keys()][0])}` : `Used ${otherCount} tools`; more = 0; }
   if (more) s += `${s ? ' and ' : ''}${more} more action${more === 1 ? '' : 's'}`;
-  const why = (el) => (el.querySelector('pre')?.textContent || '').trim();
+  // (results are the stretch's result elements, or {text, err} for a reply that is still running)
+  const why = (el) => (el.nodeType ? el.querySelector('pre')?.textContent || '' : el.text || '').trim();
+  const isErr = (el) => (el.nodeType ? !!el.querySelector('details.err') : !!el.err);
   // Denied (Deny, Deny with a note, a rule, a hook, Read only, no answer in time) counts as blocked, not failed.
   const isBlocked = (el) => /^(Permission to use .* (has been|was) denied|The user doesn't want to proceed|User rejected |Not allowed: |Nobody answered this in ChatLens|.*blocked by (a )?hook)/i.test(why(el));
   const isStop = (el) => /^(\[Request interrupted by user|\[Tool call interrupted|Tool permission request aborted)/.test(why(el)); // stopped: neither
   const blocked = resultEls.filter(isBlocked).length;
-  const failed = resultEls.filter((el) => el.querySelector('details.err') && !isBlocked(el) && !isStop(el)).length;
+  const failed = resultEls.filter((el) => isErr(el) && !isBlocked(el) && !isStop(el)).length;
   const outcomes = [failed > 0 && `${failed} failed`, blocked && `${blocked} blocked`].filter(Boolean).join(', ');
   // One call that was stopped: "Writing  test-file.txt  Stopped".
   const real = calls.filter((c) => rollupKind(c[0]) !== 'skip');
@@ -767,10 +771,23 @@ for (const host of ['#transcript', '#details']) $(host).addEventListener('click'
 $('#transcript').addEventListener('click', (ev) => {
   const b = ev.target.closest('.actSum');
   if (!b) return;
+  if (b.dataset.liveKey != null) {
+    // a running reply's activity line: opens its list of calls
+    const s = (state.openLiveActs ||= new Set()), k = b.dataset.liveKey;
+    if (s.has(k)) s.delete(k); else s.add(k);
+    return drawPending();
+  }
   state.openActs ||= new Set();
   if (state.openActs.has(b.dataset.key)) state.openActs.delete(b.dataset.key); else state.openActs.add(b.dataset.key);
   regroup();
 });
+// A call opened in a running reply's list stays open while the reply redraws.
+$('#transcript').addEventListener('toggle', (ev) => {
+  const id = ev.target.dataset?.liveTool;
+  if (!id) return;
+  const s = (state.openLiveTools ||= new Set());
+  if (ev.target.open) s.add(id); else s.delete(id);
+}, true);
 
 function addLoadEarlier() {
   const t = $('#transcript');
@@ -1698,7 +1715,7 @@ function drawPending(scroll) {
     const r = p.reply;
     const earlier = (p.history || []).map((h) => `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(h.files)}${h.text ? `<div class="body">${esc(h.text)}</div>` : ''}</div>
-      <div class="entry assistant pending">${msgHTML({ ...h.reply, role: 'assistant', _live: false })}</div>`).join('');
+      <div class="entry assistant pending">${msgHTML({ ...h.reply, role: 'assistant', _live: false, _acts: true })}</div>`).join('');
     el.innerHTML = earlier + `
       <div class="entry user"><div class="who"><span>You · from ChatLens</span></div>${filesLine(p.files)}${p.text ? `<div class="body">${esc(p.text)}</div>` : ''}</div>
       <div class="entry assistant pending"><div class="who"><span>Claude · ${p.asMe ? 'on ' + esc(PC()) + ', as you' : (p.reply.relay || state.byId.get(p.sessionId)?.live?.desktop ? 'in the desktop app' : 'on ' + esc(PC()))}</span></div>
@@ -1716,6 +1733,7 @@ function drawPending(scroll) {
 // The reply so far, with the messages you sent into it shown where Claude read them
 // (ones it hasn't read yet wait at the bottom).
 function steeredReplyHTML(r, live) {
+  r = { ...r, _acts: true }; // tool calls as activity lines
   const steers = r.steers || [];
   if (!steers.length) return msgHTML({ ...r, role: 'assistant', _live: live });
   const bubble = (x) => `</div><div class="entry user steered"><div class="who"><span>You · from ChatLens${x.at == null ? ' · Claude reads this at its next step' : ''}</span></div><div class="body">${esc(x.text)}</div></div><div class="entry assistant pending">`;
@@ -1905,6 +1923,19 @@ function toolDetailText(t) {
   if (t.preview != null) s += `\n\n→ ${t.is_error ? 'error: ' : ''}${t.preview}${t.length > (t.preview || '').length ? `\n…(${t.length} chars total)` : ''}`;
   return s;
 }
+// A stretch of tool calls in a reply that is still running: one activity line ("Created a.txt, ran a
+// command"), as the synced transcript shows it; clicking it lists the calls.
+function liveActHTML(tools) {
+  const json = (t) => JSON.stringify(t.input || {});
+  const calls = tools.map((t) => [t.name, inputLabel(json(t)), 0, toolDesc({ name: t.name, input: json(t) }), t.is_error ? 1 : 0]);
+  const results = tools.filter((t) => t.preview != null).map((t) => ({ text: String(t.preview), err: !!t.is_error }));
+  const label = activityLabel(calls, results);
+  if (!label) return '';
+  const key = tools[0].id || '';
+  const open = !!state.openLiveActs?.has(key);
+  const list = open ? `<div class="liveCalls">${tools.map((t) => `<details class="tool" data-live-tool="${esc(t.id || '')}"${state.openLiveTools?.has(t.id) ? ' open' : ''}><summary><b>${esc(toolName(t.name))}</b> ${esc(inputLabel(json(t)))}</summary><pre>${esc(toolDetailText(t))}</pre></details>`).join('')}</div>` : '';
+  return `<button type="button" class="actSum liveAct${open ? ' open' : ''}" data-live-key="${esc(key)}">${label.html || `<span>${esc(label.text)}</span>`}<svg><use href="#i-down"/></svg></button>${list}`;
+}
 
 // Link "Title #123"-style citations and bare session ids to the viewer.
 function linkify(html) {
@@ -1929,15 +1960,21 @@ function linkify(html) {
 function msgHTML(m) {
   if (m.role === 'user') return `<div class="msg user"><div class="body">${esc(m.text)}</div>${filesLine(m.attachments)}${m.fullTools ? '<div class="mode">full tools</div>' : ''}</div>`;
   // interleave tool chips at the text offset where they happened
+  // (a reply running in a chat shows each stretch of calls as one activity line instead, like the synced transcript)
   const tools = (m.tools || []).slice().sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
-  let out = '', pos = 0, chips = '';
+  let out = '', pos = 0, chips = '', group = [];
   const flushText = (end) => { const seg = m.text.slice(pos, end); if (seg.trim()) out += linkify(md(seg)); pos = end; };
+  const flushChips = () => {
+    if (m._acts && group.length) out += liveActHTML(group);
+    else if (chips) out += `<div>${chips}</div>`;
+    chips = ''; group = [];
+  };
   for (const t of tools) {
     const at = t.at ?? 0;
-    if (at > pos) { if (chips) { out += `<div>${chips}</div>`; chips = ''; } flushText(at); }
-    chips += toolChip(t);
+    if (at > pos) { flushChips(); flushText(at); }
+    if (m._acts) group.push(t); else chips += toolChip(t);
   }
-  if (chips) out += `<div>${chips}</div>`;
+  flushChips();
   flushText(m.text.length);
   const foot = [m.cost_usd != null && `$${m.cost_usd.toFixed(3)}`, m.duration_ms && `${(m.duration_ms / 1000).toFixed(1)}s`].filter(Boolean).join(' · ');
   return `<div class="msg assistant"><div class="body ${m._live ? 'typing' : ''}">${out}</div>${m.error ? `<div class="err">${esc(m.error)}${/Settings|Claude login|Not logged in/i.test(m.error) ? ' <button type="button" class="linkish" data-open-settings>Open Settings</button>' : ''}</div>` : ''}${foot ? `<div class="foot">${foot}</div>` : ''}</div>`;

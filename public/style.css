@@ -126,6 +126,12 @@ mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 1px
 .actSum.open { margin-bottom: 6px; }
 .actSum.open svg { transform: none; }
 .entry.act + .actSum, .entry.act:not(.folded) + .entry:not(.act) { margin-top: 10px; }
+/* a running reply's activity lines (inside its body) and their list of calls */
+.msg .body .actSum.liveAct { margin: 6px 0 10px; line-height: 1.4; }
+.msg .body .actSum.liveAct.open { margin-bottom: 4px; }
+.liveCalls { margin: 0 0 12px; font-size: 12px; line-height: 1.4; }
+.liveCalls details.tool { margin: 0 0 4px; }
+.liveCalls details.tool summary b { font-weight: 600; font-family: system-ui, sans-serif; margin-right: 4px; }
 .planCard { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin: 8px 0; background: var(--panel); display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .planCard .step { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); }
 .planCard .step i { width: 14px; height: 14px; border-radius: 50%; border: 1.5px dashed var(--muted); flex-shrink: 0; margin-top: 3px; }
