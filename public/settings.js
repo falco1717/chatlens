@@ -17,6 +17,7 @@ function setShowPage(page) {
   if (page !== 'shortcuts') ls.set('settingsPage', page);
   if (page === 'usage') drawSetUsage();
   if (page === 'code') drawCodePage();
+  if (page === 'notifications') drawPushSettings();
   if (page === 'shortcuts') { drawKeysPage(); if (!coarse) $('#settings .kSearch').focus(); }
   $('#settings .setPages').scrollTop = 0;
 }
@@ -81,6 +82,94 @@ async function drawSetUsage() {
   box.innerHTML = (u.plan ? `<p class="muted small">Plan: ${esc(u.plan)}</p>` : '') + row('Current session', u.five_hour) + row('Weekly · All models', u.seven_day)
     + (u.extra || []).map((x) => row(`Weekly · ${x.name}`, x)).join('') + `<p class="muted small">As of ${esc(fmtShort(u.at))}.</p>`;
 }
+
+// ---------------- Notifications → Phone and app notifications ----------------
+// Web Push: this device signs up with the server's key; the server decides what to send and when.
+const PUSH_DEFAULTS = { permission: 'banner', question: 'banner', idle: 'banner' };
+const pushCan = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function pushLabel() {
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'a device';
+  const app = matchMedia('(display-mode: standalone)').matches ? 'ChatLens app' : /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return `${app} on ${os}`;
+}
+const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
+let pushDevices = [];
+async function drawPushSettings(msg) {
+  const id = ls.get('pushDevice', null);
+  try { pushDevices = (await api('/api/push/devices')).devices; } catch (e) { $('#pushDevices').textContent = e.message; return; }
+  if (id && !pushDevices.some((d) => d.id === id)) ls.set('pushDevice', null); // removed elsewhere
+  const mine = pushDevices.find((d) => d.id === ls.get('pushDevice', null));
+  $('#pushToggle').textContent = mine ? 'Turn off for this device' : 'Turn on for this device';
+  $('#pushToggle').disabled = !pushCan();
+  $('#pushKinds').classList.toggle('hidden', !mine);
+  document.querySelectorAll('[data-push]').forEach((s) => { s.value = mine?.settings?.[s.dataset.push] || PUSH_DEFAULTS[s.dataset.push]; });
+  $('#pushMsg').textContent = msg ?? (!pushCan() ? "This browser can't get push notifications. On a phone, use the ChatLens app or add ChatLens to the home screen."
+    : 'Notification' in window && Notification.permission === 'denied' ? 'The browser is blocking notifications from ChatLens. Allow them in its site settings, then turn this on.'
+    : mine ? `On, as “${mine.label}”.` : 'Off.');
+  $('#pushDevices').innerHTML = pushDevices.map((d) => `
+    <div class="pcRow">
+      <div class="pcInfo"><div class="pcName">${esc(d.label)}${d.id === mine?.id ? ' <i class="setBadge">This device</i>' : ''}</div>
+        <div class="pcMeta">Added ${esc(fmtDate(d.created))}${d.last_error ? ` · last send failed: ${esc(d.last_error)}` : d.last_ok ? ` · last sent ${esc(fmtDate(d.last_ok))}` : ''}</div></div>
+      <button type="button" data-push-remove="${esc(d.id)}">Remove</button>
+    </div>`).join('') || '<div class="muted small">No devices yet.</div>';
+}
+async function pushTurnOn() {
+  let perm = Notification.permission;
+  if (perm === 'default') { try { perm = await Notification.requestPermission(); } catch { perm = 'denied'; } }
+  if (perm !== 'granted') return drawPushSettings('Notifications were not allowed, so this device is still off.');
+  const reg = await swReady();
+  if (!reg) return drawPushSettings("ChatLens's service worker didn't start in this browser.");
+  await navigator.serviceWorker.ready;
+  const { key } = await api('/api/push/key');
+  let sub = await reg.pushManager.getSubscription();
+  // Signed up with another server key before (a different ChatLens): start over.
+  const had = sub?.options?.applicationServerKey;
+  if (sub && had && btoa(String.fromCharCode(...new Uint8Array(had))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') !== key) { await sub.unsubscribe(); sub = null; }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+  const settings = {};
+  document.querySelectorAll('[data-push]').forEach((s) => { settings[s.dataset.push] = s.value; });
+  const d = await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON(), label: pushLabel(), settings }) });
+  ls.set('pushDevice', d.id);
+  heartbeat();
+  $('#pushTestMsg').textContent = '';
+  drawPushSettings();
+}
+async function pushTurnOff() {
+  const id = ls.get('pushDevice', null);
+  ls.set('pushDevice', null);
+  const sub = await swReady()?.then((r) => r?.pushManager.getSubscription()).catch(() => null);
+  await sub?.unsubscribe().catch(() => {});
+  if (id) await api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ device: id }) }).catch(() => {});
+  $('#pushTestMsg').textContent = '';
+  drawPushSettings();
+}
+$('#pushToggle').addEventListener('click', async (e) => {
+  e.currentTarget.disabled = true;
+  try { await (ls.get('pushDevice', null) ? pushTurnOff() : pushTurnOn()); } catch (err) { drawPushSettings(`Couldn't turn notifications on: ${err.message}`); }
+});
+document.querySelectorAll('[data-push]').forEach((s) => s.addEventListener('change', async () => {
+  const id = ls.get('pushDevice', null);
+  if (!id) return;
+  const settings = {};
+  document.querySelectorAll('[data-push]').forEach((x) => { settings[x.dataset.push] = x.value; });
+  try { await api(`/api/push/devices/${id}`, { method: 'PUT', body: JSON.stringify({ settings }) }); } catch (err) { sbToast(`Couldn't save that: ${err.message}`); }
+}));
+$('#pushTest').addEventListener('click', async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  $('#pushTestMsg').textContent = 'Sending…';
+  try { await api('/api/push/test', { method: 'POST', body: JSON.stringify({ device: ls.get('pushDevice', null) }) }); $('#pushTestMsg').textContent = 'Sent. It should appear in a few seconds.'; } catch (err) { $('#pushTestMsg').textContent = err.message; drawPushSettings(); }
+  b.disabled = false;
+});
+$('#pushDevices').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-push-remove]');
+  if (!b) return;
+  if (b.dataset.pushRemove === ls.get('pushDevice', null)) return pushTurnOff();
+  b.disabled = true;
+  try { await api(`/api/push/devices/${b.dataset.pushRemove}`, { method: 'DELETE' }); } catch (err) { sbToast(err.message); }
+  drawPushSettings();
+});
 
 // ---------------- Code ----------------
 const promptSuggestionsOn = () => ls.get('promptSuggestions', true);

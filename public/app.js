@@ -4102,7 +4102,8 @@ function notify(kind, sid, body, key = sid) {
   notified.set(k, Date.now());
   if (kind === 'idle') state.unseen.add(sid); else state.needsYou.set(sid, kind);
   drawBadge(); renderList();
-  if (level !== 'banner' || !canBanner()) return;
+  // With phone and app notifications on for this device, ChatLens sends the banner itself.
+  if (level !== 'banner' || !canBanner() || pushOn()) return;
   // Like the app: the chat's title (a permission request: "<project> · <chat title>"), and what happened.
   const li = state.byId?.get(sid);
   const chatName = li?.title || (state.chat?.session_id === sid ? state.chat.title : '');
@@ -4121,8 +4122,65 @@ function markSeen(sid) {
   closeNotes(sid);
   if (state.needsYou.delete(sid) || had) { drawBadge(); renderList(); }
 }
-function closeNotes(sid) { for (const n of openNotes.get(sid) || []) n.close?.(); openNotes.delete(sid); }
+function closeNotes(sid) {
+  for (const n of openNotes.get(sid) || []) n.close?.();
+  openNotes.delete(sid);
+  // and the phone/app notification ChatLens sent for it
+  swReady()?.then((r) => r?.getNotifications({ tag: `chat-${sid}` })).then((ns) => ns?.forEach((n) => n.close())).catch(() => {});
+}
 document.addEventListener('visibilitychange', () => { if (!state.newChat) markSeen(state.chat?.session_id); });
+
+// ---------------- phone and app notifications (service worker + Web Push) ----------------
+// The service worker shows the notifications ChatLens's server sends (with ChatLens closed too) and
+// brings this window forward on a tap. Settings → Notifications turns them on per device.
+// updateViaCache none: the browser checks /sw.js itself on every load, so a deploy's new one takes over at once.
+function swReady() {
+  if (!('serviceWorker' in navigator)) return null;
+  return (swReady.p ||= navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => null));
+}
+swReady();
+function pushOn() { return !!ls.get('pushDevice', null) && 'Notification' in window && Notification.permission === 'granted'; }
+// A tapped notification opens its chat here.
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data?.type !== 'chatlens-open' || !/^[\w-]+$/.test(e.data.sessionId || '')) return;
+  if (mqPhone.matches) document.body.dataset.view = 'chat';
+  if (location.hash === `#/chat/${e.data.sessionId}`) route(); else location.hash = `#/chat/${e.data.sessionId}`;
+});
+// Tell the server which chat this page has on screen, so nothing is sent for it while you look.
+const pageId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+let beatKey = '', beatAt = 0;
+function heartbeat() {
+  const active = document.visibilityState === 'visible' && document.hasFocus();
+  const chat = active && !state.newChat ? state.chat?.session_id || null : null;
+  const key = `${active}|${chat}`;
+  if (key === beatKey && (!active || Date.now() - beatAt < 15e3)) return;
+  beatKey = key; beatAt = Date.now();
+  fetch('/api/push/seen', { method: 'POST', keepalive: true, headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ page: pageId, chat, active, device: ls.get('pushDevice', null) }) }).catch(() => { beatKey = ''; });
+}
+for (const ev of ['focus', 'blur']) window.addEventListener(ev, () => setTimeout(heartbeat, 50));
+document.addEventListener('visibilitychange', () => setTimeout(heartbeat, 50));
+window.addEventListener('hashchange', () => setTimeout(heartbeat, 400));
+setInterval(heartbeat, 5000);
+// Keep this device's sign-up current (a browser can renew its push address); removed from another
+// device's Settings, or blocked in the browser, it's off here too.
+async function syncPush() {
+  const id = ls.get('pushDevice', null);
+  if (!id || !window.PushManager) return;
+  try {
+    const [sub, { devices }] = await Promise.all([swReady().then((r) => r?.pushManager.getSubscription()), api('/api/push/devices')]);
+    const mine = devices.find((d) => d.id === id);
+    if (!mine || !sub || Notification.permission !== 'granted') {
+      ls.set('pushDevice', null);
+      sub?.unsubscribe().catch(() => {});
+      if (mine) api(`/api/push/devices/${id}`, { method: 'DELETE' }).catch(() => {});
+      return;
+    }
+    const d = await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON(), label: mine.label }) });
+    if (d.id !== id) { ls.set('pushDevice', d.id); api(`/api/push/devices/${id}`, { method: 'DELETE' }).catch(() => {}); }
+  } catch { /* offline: try next load */ }
+}
+setTimeout(syncPush, 3000);
 
 const firstQuestion = (input) => { try { return (typeof input === 'string' ? JSON.parse(input) : input)?.questions?.[0]?.question || ''; } catch { return ''; } };
 // A reply sent from ChatLens ended (not relayed: the desktop app's own reply is noticed through its live status).

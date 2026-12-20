@@ -12,6 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/marked.js"></script>
 </head>
@@ -337,6 +338,21 @@
               <label class="setRow"><span><b>Notification sound</b><small>Plays when a notification appears.</small></span>
                 <select id="notifySound"><option value="system">System sound</option><option value="none">None</option></select></label>
               <p class="muted small">For chats you aren't looking at, including ones running in the desktop app. The badge is a count in this tab's title, like "(2) ChatLens", until you open those chats. Banners need the switch above and keep this page open in a tab; clicking one opens the chat.</p>
+              <h4>Phone and app notifications</h4>
+              <p class="muted small">ChatLens sends these itself, so they arrive even when ChatLens is closed: on a phone with the ChatLens app (or ChatLens added to the home screen), or in a browser on a computer. Nothing is sent for a chat you have open on screen.</p>
+              <div class="setRow" id="appDownloadRow"><span><b>Android app</b><small>Install the ChatLens app on an Android phone (allow installs from your browser when asked), open it, sign in, then turn notifications on here from inside the app.</small></span><a class="setBtn" href="/downloads/chatlens.apk" download>Download</a></div>
+              <div class="setRow"><span><b>This device</b><small id="pushMsg"></small></span><button type="button" id="pushToggle" class="setBtn">Turn on for this device</button></div>
+              <div id="pushKinds" class="hidden">
+                <label class="setRow"><span><b>Permission requests</b><small>Claude needs your approval to use a tool.</small></span>
+                  <select data-push="permission"><option value="off">Off</option><option value="banner">Banners</option></select></label>
+                <label class="setRow"><span><b>Questions</b><small>Claude asks you something or has a plan to review.</small></span>
+                  <select data-push="question"><option value="off">Off</option><option value="banner">Banners</option></select></label>
+                <label class="setRow"><span><b>Task complete</b><small>Claude finished, or hit an error.</small></span>
+                  <select data-push="idle"><option value="off">Off</option><option value="banner">Banners</option></select></label>
+                <div class="setRow"><span><b>Send a test</b><small id="pushTestMsg"></small></span><button type="button" id="pushTest" class="setBtn">Send a test</button></div>
+              </div>
+              <h5>Devices getting notifications</h5>
+              <div id="pushDevices" class="pcList"></div>
             </section>
             <section class="setPage" data-page="code" data-title="Code">
               <h4>Your setup</h4>
