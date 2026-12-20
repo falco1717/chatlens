@@ -23,8 +23,8 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork } from '../lib/pcjobs.mjs';
-import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly } from '../lib/prompts.mjs';
+import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
+import { promptArgs, promptSession, answerPrompt, isReadOnly } from '../lib/prompts.mjs';
 import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
 
 const HOME = os.homedir();
@@ -275,7 +275,7 @@ function cliArgs({ sessionId, newSession, fork, resumeAt, model, effort, fullToo
 }
 
 // File checkpoints (so a later edit can put files back) are off for scripted runs unless asked for.
-const CHECKPOINT_ENV = { ...process.env, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' };
+const CHECKPOINT_ENV = turnEnv({ CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' });
 // Put files back the way they were at a message (Claude Code's own file checkpoints), then exit.
 function restoreFilesAt(exe, sessionId, userMessageId, cwd) {
   return new Promise((resolve) => {
@@ -466,7 +466,7 @@ async function runJob(ch, job) {
   // Anything that needs your OK (a tool, a question, a plan) goes to ChatLens as a card; the answer
   // comes back with the jobs poll and is written to Claude Code's stdin.
   // (output still in the batch goes first, so a card comes after the text before it)
-  const asks = askingAllowed(job) ? promptSession(job, { emit: (o) => { clearTimeout(timer); flush(); return send(o); }, write: (t) => cli.write(t) }) : null;
+  const asks = promptSession(job, { emit: (o) => { clearTimeout(timer); flush(); return send(o); }, write: (t) => cli.write(t) });
   jobsRunning.set(job.id, { kill: () => cli.interrupt() });
   const finish = (code, stderr) => {
     clearTimeout(timer); flush();
