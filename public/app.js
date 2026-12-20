@@ -131,7 +131,8 @@ function desktopListHTML(items, activeId, searching = false) {
     const closed = !searching && state.closedFolders.has(g) && !cs.some((c) => c.session_id === activeId);
     if ((searching || !v.emptyGroups) && !cs.length) continue;
     if (!searching && g && (v.hiddenSecs || []).includes(g)) continue; // Show → Sections: unticked
-    if (g) html += `<button class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}"><span class="gl">${esc(g)}</span><svg><use href="#i-down"/></svg>${closed ? sbBadgesHTML(cs) : ''}</button>`;
+    // The heading: name and caret (collapse), then Group and sort and New session on hover, like the app.
+    if (g) html += `<div class="group folder ${closed ? 'closed' : ''}" data-folder="${esc(g)}"><button type="button" class="gTog" aria-expanded="${!closed}"><span class="gl">${esc(g)}</span><svg><use href="#i-down"/></svg></button>${closed ? sbBadgesHTML(cs) : ''}<span class="gActs"><button type="button" class="gAct" data-g-sort title="Group and sort" aria-label="Group and sort"><svg><use href="#i-filter"/></svg></button><button type="button" class="gAct" data-g-new title="New session" aria-label="New session in ${esc(g)}"><svg><use href="#i-plus"/></svg></button></span></div>`;
     if (!closed || !g) html += cs.length ? cs.map((c) => row(c, false)).join('') : '<div class="sbNothing">Nothing here yet</div>';
   }
   return html;
@@ -143,9 +144,16 @@ function sbParentOf(c, bySid, byDesk) {
   return p && p !== c ? p : null;
 }
 $('#chatList').addEventListener('click', (e) => {
-  const fb = e.target.closest('button.folder');
+  const act = e.target.closest('.gAct');
+  if (act) {
+    e.stopPropagation();
+    const g = act.closest('.group').dataset.folder;
+    if (act.dataset.gSort != null) { const r = act.getBoundingClientRect(); return sbOpenMenu(sbGroupSortMenu(), { x: r.left, y: r.bottom + 4 }, { label: 'Group and sort' }); }
+    return sbNewInGroup(g);
+  }
+  const fb = e.target.closest('.group.folder .gTog');
   if (fb) {
-    const g = fb.dataset.folder;
+    const g = fb.closest('.group').dataset.folder;
     if (state.closedFolders.has(g)) state.closedFolders.delete(g); else state.closedFolders.add(g);
     localStorage.setItem('closedFolders', JSON.stringify([...state.closedFolders]));
     return renderList();
@@ -220,15 +228,25 @@ $('#chatList').addEventListener('click', (e) => {
   location.hash = `#/chat/${item.dataset.id}${sub ? '/sub/' + sub : ''}${i !== '' && i != null ? '@' + i : ''}`;
 });
 $('#q').addEventListener('input', () => { if (!state.searchResults) renderList(); });
-const showKeys = (on) => document.body.classList.toggle('show-keys', on);
+// Jump to session, like the app: hold Ctrl to see 1–9 beside the first nine rows, press a digit
+// to open that chat. Chromium browsers let a page keep Ctrl+1…9 (only Ctrl+T/W/N/Tab are theirs);
+// Alt+1…9 does the same where a browser keeps Ctrl+digits for its tabs.
+let keysTimer = 0;
+const showKeys = (on) => { clearTimeout(keysTimer); document.body.classList.toggle('show-keys', on); };
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Alt') { showKeys(true); return; }
-  if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
-    const item = document.querySelector(`#chatList .item[data-key="${e.code.slice(5)}"]`);
-    if (item) { e.preventDefault(); item.click(); }
+  if (e.key === 'Control' || e.key === 'Alt') {
+    // a short wait, so Ctrl+C and the like don't flash the numbers
+    if (!e.repeat && !(e.ctrlKey && e.altKey)) { clearTimeout(keysTimer); keysTimer = setTimeout(() => showKeys(true), 150); }
+    return;
   }
+  const mod = (e.ctrlKey && !e.altKey) || (e.altKey && !e.ctrlKey && !e.shiftKey);
+  if (!mod || e.metaKey) { showKeys(false); return; }
+  if (/^Digit[1-9]$/.test(e.code)) {
+    const item = document.querySelector(`#chatList .item[data-key="${e.code.slice(5)}"]`);
+    if (item) { e.preventDefault(); item.click(); item.scrollIntoView({ block: 'nearest' }); }
+  } else clearTimeout(keysTimer);
 });
-document.addEventListener('keyup', (e) => { if (e.key === 'Alt') showKeys(false); });
+document.addEventListener('keyup', (e) => { if (e.key === 'Control' || e.key === 'Alt') showKeys(false); });
 window.addEventListener('blur', () => showKeys(false));
 $('#q').addEventListener('keydown', async (e) => {
   if (e.key === 'Enter') {
@@ -3175,6 +3193,8 @@ let suggestTimer = null;
 function suggestSoon() { clearTimeout(suggestTimer); suggestTimer = setTimeout(loadSuggestion, 1200); }
 async function loadSuggestion() {
   const c = state.chat;
+  // Settings → Code → Prompt suggestions off: no predicted reply (and none asked for).
+  if (!ls.get('promptSuggestions', true)) { if (state.suggest) { state.suggest = null; setReplyPlaceholder(); } return; }
   if (!c || c.subagent || c._new || state.newChat || (state.pending && !state.pending.done)) return;
   if (state.byId.get(c.session_id)?.live?.status === 'busy') return;
   const last = [...(c.entries || [])].reverse().find((e) => !(e.role === 'user' && e.meta) && e.role !== 'tool');
@@ -4472,9 +4492,9 @@ const mainPr = (c) => c.prs?.find((p) => /open|draft/i.test(p.state || 'open')) 
 function sbStatusHTML(c) {
   const r = sbRowOf(c);
   if (r.state === 'awaiting') {
+    // an orange dot, as in the app's sidebar (the tooltip says which kind of ask)
     const q = r.ask === 'question' || r.ask === 'standing';
-    const glyph = r.ask === 'plan' ? '<i class="sbDot hollow"></i>' : `<svg><use href="#i-${q ? 'help' : 'hand'}"/></svg>`;
-    return `<span class="sbStat warn" title="${q ? 'Awaiting answer' : 'Awaiting input'}">${glyph}</span>`;
+    return `<span class="sbStat warn" title="${q ? 'Awaiting answer' : r.ask === 'plan' ? 'Plan ready for review' : 'Awaiting input'}"><i class="sbDot need"></i></span>`;
   }
   if (r.state === 'running') return '<span class="sbStat" title="Running"><i class="sbDot run"></i></span>';
   if (r.state === 'unread') return `<button type="button" class="sbStat" data-sb-read="${c.session_id}" title="Unread response · Click to mark as read" aria-label="Click to mark as read"><i class="sbDot unread"></i></button>`;
@@ -4503,7 +4523,7 @@ function sbMoreBtn(c) { return `<button type="button" class="sbMore" data-sb-mor
 function sbRowHTML(c, { child, key, kidsBtn, activeId }) {
   const meta = sbView().meta;
   return `<div class="item drow sbRow ${child ? 'child' : ''} ${meta ? 'withMeta' : ''} ${c.session_id === activeId ? 'active' : ''} st-${sbRowOf(c).state || 'idle'}" data-id="${c.session_id}" ${key ? `data-key="${key}"` : ''} title="${esc(c.title)}\n${esc(fmtDate(lastAt(c)))}">
-      <div class="sbText"><span class="t">${esc(c.title)}</span>${meta ? sbDescHTML(c) : ''}</div>${kidsBtn || ''}<span class="sbTail">${sbStatusHTML(c)}${sbTailHTML(c)}${key ? `<span class="key">${key}</span>` : ''}</span>${sbMoreBtn(c)}
+      <div class="sbText"><span class="t">${esc(c.title)}</span>${meta ? sbDescHTML(c) : ''}</div>${kidsBtn || ''}<span class="sbTail">${sbStatusHTML(c)}${sbTailHTML(c)}</span>${key ? `<span class="key" aria-hidden="true">${key}</span>` : ''}${sbMoreBtn(c)}
     </div>`;
 }
 // A closed section still says what needs you: Needs input, Unread, +N more.
@@ -4594,6 +4614,23 @@ async function sbNewSection(c) {
   if (!await sbSet('new-section', [], { name: name.trim() })) return;
   state.sections = [...(state.sections || []), { name: name.trim() }];
   renderList();
+}
+// Open in → Desktop app: the app's own claude://resume link, handled by the computer this
+// browser runs on (it imports the chat into the app's sidebar if it isn't there yet).
+function sbOpenInDesktop(c) {
+  if (coarse && mqPhone.matches) return sbToast('Open this on a computer with the Claude desktop app.');
+  const a = document.createElement('a');
+  a.href = `claude://resume?session=${encodeURIComponent(c.session_id)}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  sbToast('Opening in the Claude desktop app…');
+}
+// + on a section heading: New chat, in the folder of that section's latest chat.
+function sbNewInGroup(g) {
+  const v = sbView();
+  const fits = (c) => (g === 'Pinned' ? c.pinned : c.group ? c.group === g : v.group === 'folder' && (folderLabel(c) === g || `${folderLabel(c)} · ${c.pc_name}` === g));
+  const c = state.chats.filter((x) => !x.hidden && (x.folder || x.cwd) && fits(x)).sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
+  if (c) ls.set('newChatFolder', JSON.stringify([c.pc || '', c.folder || c.cwd]));
+  if (location.hash === '#/new') showNewChat(); else location.hash = '#/new';
 }
 async function sbCopyId(c) {
   const id = c.session_id;
@@ -4745,6 +4782,8 @@ function sessionMenu(c) {
   const pr = mainPr(c);
   const sections = sbSections();
   const curView = ls.get('chatViews', {})[id] || null;
+  const nested = !!sbParentOf(c, new Map(state.chats.map((x) => [x.session_id, x])), new Map(state.chats.filter((x) => x.desktop_id).map((x) => [x.desktop_id, x])));
+  // More: the app's Copy session ID and Export, then ChatLens's own extras.
   const more = [
     { label: 'Copy session ID', act: () => sbCopyId(c) },
     { label: 'Export', act: () => sbExport(c) },
@@ -4754,32 +4793,37 @@ function sessionMenu(c) {
       '-',
       { label: `Default (${VIEW_LABEL[defaultView()]})`, checked: !curView, act: () => sbSetView(id, null) },
     ] },
+    { label: 'Nest under', sub: () => sbNestTargets(c) },
+    nested && { label: 'Detach to top level', act: () => sbNest(c, '') },
   ];
-  const nested = !!sbParentOf(c, new Map(state.chats.map((x) => [x.session_id, x])), new Map(state.chats.filter((x) => x.desktop_id).map((x) => [x.desktop_id, x])));
+  // The app's row menu, in its order: Open in ›, Pin, Mark as unread, Rename, Move ›,
+  // Fork, Continue in cloud, More ›, Archive, Delete; Open PR and Mark as completed only when they apply.
   return [
     pr && { label: 'Open PR', key: 'g', act: () => window.open(pr.url, '_blank', 'noopener') },
+    { label: 'Open in', sub: () => [
+      { label: 'Desktop app', key: '1', act: () => sbOpenInDesktop(c) },
+      { label: 'New tab', key: '2', act: () => window.open(`${location.pathname}#/chat/${id}`, '_blank', 'noopener') },
+    ] },
     '-',
     { label: c.pinned ? 'Unpin' : 'Pin', key: 'p', act: () => sbPin(c) },
     { label: r.unread ? 'Mark as read' : 'Mark as unread', key: 'u', disabled: working, reason: 'This session is still working or needs your input.', act: () => sbMarkUnread(c, !r.unread) },
     r.completable && { label: 'Mark as completed', key: 'u', act: () => sbComplete(c) },
     { label: 'Rename', key: 'r', act: () => sbStartRename(id) },
-    '-',
-    { label: 'Move to section', sub: () => [
+    { label: 'Move', sub: () => [
       ...sections.map((n) => ({ label: n, checked: c.group === n, act: () => (c.group === n ? null : sbMove(c, n)) })),
       sections.length && '-',
       { label: 'New section', act: () => sbNewSection(c) },
       c.group && { label: `Remove from ${c.group}`, act: () => sbMove(c, null) },
     ] },
-    { label: 'Nest under', sub: () => sbNestTargets(c) },
-    nested && { label: 'Detach to top level', act: () => sbNest(c, '') },
     '-',
     mqPhone.matches && state.chat?.session_id === id && { label: $('#chatHeader').classList.contains('tools-open') ? 'Hide find and view' : 'Find and view', act: toggleTools },
     { label: 'Fork', key: 'f', disabled: !!c._new, act: () => sbFork(c) },
+    { label: 'Continue in cloud', disabled: true, reason: 'ChatLens can’t move a session to the cloud. Use the desktop app for this.' },
     { label: 'More', sub: () => more },
     '-',
     { label: c.archived ? 'Unarchive' : 'Archive', key: 'a', act: () => sbArchive(c, !c.archived) },
     c.hidden ? { label: 'Restore', act: () => { sbPatch([id], { hidden: undefined }); sbSet('hide', id, { on: false }); } }
-      : { label: 'Delete', key: 'Backspace', keyLabel: '⌫', danger: true, act: (ev) => sbDelete(c, ev?.shiftKey) },
+      : { label: 'Delete', key: 'Backspace', keyLabel: 'Backspace', danger: true, act: (ev) => sbDelete(c, ev?.shiftKey) },
   ];
 }
 
@@ -4805,6 +4849,7 @@ function sbOpenMenu(items, at, { label = 'Menu', onClose } = {}) {
     el.className = 'ctxMenu' + (phone ? ' sheet' : '');
     el.setAttribute('role', 'menu'); el.setAttribute('aria-label', title || label);
     const its = clean(list);
+    if (!its.some((x) => x !== '-' && x.checked != null)) el.classList.add('noChecks'); // no tick column, like the app's row menu
     el.innerHTML = (phone && level ? '<button type="button" class="ctxItem back" data-back role="menuitem"><svg><use href="#i-back"/></svg><span class="l">Back</span></button><div class="ctxSep"></div>' : '')
       + its.map((x, k) => (x === '-' ? '<div class="ctxSep" role="separator"></div>'
         : `<button type="button" class="ctxItem ${x.danger ? 'danger' : ''}" role="${x.checked != null ? 'menuitemcheckbox' : 'menuitem'}" ${x.checked != null ? `aria-checked="${!!x.checked}"` : ''} data-k="${k}" ${x.disabled ? 'aria-disabled="true"' : ''} ${x.disabled && x.reason ? `title="${esc(x.reason)}"` : ''}>`
