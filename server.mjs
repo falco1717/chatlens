@@ -14,6 +14,7 @@ import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
+import { PushService, handlePush } from './lib/push.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CHATLENS_PORT || 4477);
@@ -264,6 +265,28 @@ const sidebarCtx = {
   titleOf: (s) => { const t = sidebar.s.titles[s.id], d = s.desktop; return t?.title && (!d?.title || !d.titleAt || Date.parse(t.at) >= d.titleAt) ? t.title : s.title; },
 };
 
+// ---------- phone and app notifications (Web Push) ----------
+// A notification names the chat as the sidebar does, and its folder for permission requests.
+const push = new PushService({ dataDir: DATA, subject: process.env.CHATLENS_PUSH_SUBJECT, describe: (sid) => {
+  const s = index.get(sid);
+  const f = String(s?.desktop?.folder || s?.cwd || '');
+  const c = s ? null : conversations.find((x) => x.mode === 'pc' && x.sessionId === sid);
+  return { title: s ? sidebarCtx.titleOf(s) : c?.title?.replace(/^⇢ /, '') || null, project: f && !/scratch-workspaces/i.test(f) ? f.split(/[\\/]/).filter(Boolean).pop() : null };
+} });
+// Watch the PC's live status so a reply finishing or Claude waiting is noticed with no page open.
+let pushLooking = false;
+setInterval(async () => {
+  if (!push.devices.length) { push.prev = null; return; }
+  if (pushLooking) return;
+  pushLooking = true;
+  try {
+    const live = await liveSessions();
+    if (live.stale) return;
+    for (const l of live.sessions) if (l.status && l.status !== 'idle') await index.refreshSession(l.sessionId).catch(() => {});
+    push.tick(new Map(live.sessions.map((l) => [l.sessionId, liveInfo(l)])));
+  } catch (e) { console.error('push watch:', e.message); } finally { pushLooking = false; }
+}, 4000).unref();
+
 function attach(req, res, t, from) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   const send = (e) => { if (!res.writableEnded) res.write(`id: ${e.seq}\nevent: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`); };
@@ -278,8 +301,8 @@ function attach(req, res, t, from) {
 
 // ---------- helpers ----------
 // Pages compare this with the build they loaded and reload themselves after a deploy.
-const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'settings.js', 'style.css'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
-const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'settings.js', 'style.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const STATIC = {
   '/': path.join(ROOT, 'public', 'index.html'),
   '/app.js': path.join(ROOT, 'public', 'app.js'),
@@ -289,6 +312,12 @@ const STATIC = {
   '/style.css': path.join(ROOT, 'public', 'style.css'),
   '/icon.svg': path.join(ROOT, 'public', 'icon.svg'),
   '/manifest.webmanifest': path.join(ROOT, 'public', 'manifest.webmanifest'),
+  // The service worker (phone notifications); no-cache like the rest, so a deploy's new one is seen at once.
+  '/sw.js': path.join(ROOT, 'public', 'sw.js'),
+  '/icon-192.png': path.join(ROOT, 'public', 'icon-192.png'),
+  '/icon-512.png': path.join(ROOT, 'public', 'icon-512.png'),
+  '/icon-maskable-512.png': path.join(ROOT, 'public', 'icon-maskable-512.png'),
+  '/badge-96.png': path.join(ROOT, 'public', 'badge-96.png'),
   '/vendor/marked.js': path.join(ROOT, 'node_modules', 'marked', 'lib', 'marked.umd.js'),
 };
 
@@ -573,6 +602,23 @@ async function handle(req, res) {
     const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
     return pcs.handleAgent(req, res, url, { publicUrl: `${proto}://${req.headers.host}` });
   }
+  // Digital Asset Links for the Android app (its signing key's fingerprint), when the file is in the data folder.
+  if (req.method === 'GET' && p === '/.well-known/assetlinks.json') {
+    let links = null;
+    try { links = JSON.parse(await fsp.readFile(path.join(DATA, 'assetlinks.json'), 'utf8')); } catch { /* none */ }
+    if (!Array.isArray(links)) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+    return res.end(JSON.stringify(links));
+  }
+  // The Android app's APK, when one has been built into the data folder.
+  if (req.method === 'GET' && p === '/downloads/chatlens.apk') {
+    const f = path.join(DATA, 'downloads', 'chatlens.apk');
+    let st = null;
+    try { st = await fsp.stat(f); } catch { /* not built */ }
+    if (!st?.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('The Android app has not been built yet.'); }
+    res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': st.size, 'Content-Disposition': 'attachment; filename="ChatLens.apk"', 'Cache-Control': 'no-cache' });
+    return fs.createReadStream(f).pipe(res);
+  }
   let im;
   if (req.method === 'GET' && (im = p.match(/^\/img\/([\w-]+)\/(\d+)\/(\d+)$/))) {
     if (req.headers['sec-fetch-site'] && !/^(same-origin|none)$/.test(req.headers['sec-fetch-site'])) { res.writeHead(403); return res.end(); }
@@ -616,6 +662,7 @@ async function handle(req, res) {
     return json(res, 200, r);
   }
   if (p === '/api/sidebar' || p.startsWith('/api/sidebar/')) return handleSidebar(req, res, p, sidebarCtx);
+  if (p.startsWith('/api/push/')) return handlePush(req, res, p, { push, json, readBody });
   if (p === '/api/projects') return json(res, 200, index.projects());
   if (p === '/api/uploads' && req.method === 'POST') {
     try {
@@ -1056,6 +1103,7 @@ async function handle(req, res) {
     if (!(await answerOnPc(t.job, q.id, decision))) return json(res, 410, { error: 'This request is no longer open.' });
     t.prompts.delete(q.id);
     pushEvent(t, 'prompt_closed', { id: q.id, reason: 'answered', allow: decision.allow || !!decision.answers, always: decision.always || undefined });
+    if (t.conv?.sessionId) push.promptClosed(t.conv.sessionId);
     return json(res, 200, { ok: true });
   }
 
@@ -1207,9 +1255,10 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       // Cards for things that need your OK (kept here, so a page that comes back gets them again).
       const onPrompt = (o) => {
         const { type, ...q } = o;
-        if (type === 'chatlens_permission_closed') { if (t.prompts.delete(q.id)) emit('prompt_closed', q); return; }
+        if (type === 'chatlens_permission_closed') { if (t.prompts.delete(q.id)) { emit('prompt_closed', q); push.promptClosed(c.sessionId); } return; }
         t.prompts.set(q.id, q);
         record('prompt', q);
+        push.prompt(c.sessionId, q);
       };
       const waitMore = () => t.steered.length - (t.steerFailed || 0) > Math.max(0, t.taken - 1); // a message sent into the reply isn't answered yet
       const { code, stderr, relayed } = await runOnPc(job,
@@ -1262,7 +1311,12 @@ async function startAsk(c, body, files, prompt, now, viewer) {
   } finally {
     clearInterval(autosave);
     for (const id of t.prompts?.keys() || []) emit('prompt_closed', { id, reason: 'ended' });
+    if (t.prompts?.size) push.promptClosed(c.sessionId);
     t.prompts?.clear();
+    // Phones hear that a reply from here ended (one Claude asked a question in, as that question).
+    if (c.mode === 'pc' && c.sessionId && !abort.signal.aborted && !reply.relayed && reply.error !== 'Stopped.') {
+      push.turnEnded(c.sessionId, { error: reply.error, ask: reply.tools.find((x) => x.name === 'AskUserQuestion' && x.preview === undefined && x.is_error === undefined) });
+    }
     // Messages sent into this reply that Claude never read go back to the head of the queue, in order.
     const back = t.steered.slice(Math.max(0, t.taken - 1));
     if (back.length) { (c.queue ||= []).unshift(...back.map((x) => ({ body: x.body, at: x.at }))); emit('steer_back', { texts: back.map((x) => x.body.prompt) }); }

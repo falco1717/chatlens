@@ -4,7 +4,8 @@
   "description": "Web UI for every Claude Code / Claude desktop chat on your PC, with Claude built in to search, read and continue them.",
   "scripts": {
     "start": "node server.mjs",
-    "sync": "node sync/chatlens-sync.mjs"
+    "sync": "node sync/chatlens-sync.mjs",
+    "test": "node --test"
   },
   "keywords": [
     "claude",
