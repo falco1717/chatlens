@@ -35,6 +35,10 @@ document.querySelectorAll('.openSettings').forEach((b) => b.addEventListener('cl
 $('#settings .setNav').addEventListener('click', (e) => { const b = e.target.closest('[data-page]'); if (b) { clearSetSearch(); setShowPage(b.dataset.page); } });
 $('#setNavBack').addEventListener('click', () => (state.setPage === 'shortcuts' ? setShowPage('desktop') : setShowNav()));
 $('#setOpenKeys').addEventListener('click', () => setShowPage('shortcuts'));
+// Send as me: the same switch as the + menu's (the hidden checkbox under the box keeps it).
+$('#setAsMe').checked = $('#asMe').checked;
+$('#setAsMe').addEventListener('change', (e) => { $('#asMe').checked = e.target.checked; $('#asMe').dispatchEvent(new Event('change')); });
+$('#asMe').addEventListener('change', () => { $('#setAsMe').checked = $('#asMe').checked; });
 
 // Search: every page's rows that match, under their page's name.
 function clearSetSearch() { if ($('#setSearch').value) { $('#setSearch').value = ''; runSetSearch(); } }
@@ -245,27 +249,27 @@ const customKeys = () => ls.get('keyBindings', {});
 const isCustom = (s) => Object.prototype.hasOwnProperty.call(customKeys(), s.id);
 const keysOf = (s) => (s.dyn ? s.dyn() : isCustom(s) ? customKeys()[s.id] : s.keys);
 const newlineMode = () => !!ls.get('enterNewline', false);
-function setKeys(id, keys) {
-  const all = customKeys(), s = keyById.get(id);
-  if (keys == null || JSON.stringify(keys) === JSON.stringify(s.keys)) delete all[id]; else all[id] = keys;
-  ls.set('keyBindings', all);
 // A card's keys only count while it is open, so they are checked against each other, not the rest.
 const sameCtx = (a, b) => (a.ctx || '') === (b.ctx || '');
 const cardKeys = (id) => keysOf(keyById.get(id));
 const isCardKey = (k) => !!k && cardOpen() && KEYMAP.some((s) => s.ctx === 'card' && keysOf(s).includes(k));
+function setKeys(id, keys) {
+  const all = customKeys(), s = keyById.get(id);
+  if (keys == null || JSON.stringify(keys) === JSON.stringify(s.keys)) delete all[id]; else all[id] = keys;
+  ls.set('keyBindings', all);
   syncSheet();
 }
 
 // The key layer: custom bindings first; a rebound shortcut's old keys stop doing it.
 window.addEventListener('keydown', (e) => {
   if (e.isComposing || keyCapture || e.defaultPrevented) return;
+  const k = comboOf(e);
+  // An open card's keys go to the card (from the empty message box too; with text there they send or queue it).
+  if (isCardKey(k) && !(e.target === $('#reply') && $('#reply').value.trim())) return;
   // Enter starts a new line: Ctrl+Enter sends, Ctrl+Alt+Shift+Enter queues.
   const box = e.target === $('#reply') || e.target === $('#prompt');
   if (box && e.key === 'Enter' && newlineMode() && !coarse && !$('#slashMenu') && !$('#mentionMenu') && !cmenu) {
     const ctrl = e.ctrlKey || e.metaKey;
-  const k = comboOf(e);
-  // An open card's keys go to the card (from the empty message box too; with text there they send or queue it).
-  if (isCardKey(k) && !(e.target === $('#reply') && $('#reply').value.trim())) return;
     if (!ctrl && !e.altKey) { e.stopImmediatePropagation(); return; } // the box adds the new line
     if (ctrl && !e.altKey && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); return e.target === $('#reply') ? sendFromKeys() : $('#composer').requestSubmit(); }
     if (ctrl && e.altKey && e.shiftKey && e.target === $('#reply')) { e.preventDefault(); e.stopImmediatePropagation(); return queueFromBox(); }
