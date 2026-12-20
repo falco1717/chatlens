@@ -1714,3 +1714,15 @@ body.show-keys .item.sbRow[data-key] .sbTail { margin-right: 22px; }
 .planLine .alVerb { white-space: nowrap; flex-shrink: 0; }
 .planLine .alVerb + .alVerb { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .planLine svg { flex-shrink: 0; }
+/* the side panel hidden with the header's panel button (wide screens) */
+@media (min-width: 1180px) {
+  body.side-hidden #claude { display: none; }
+  body.side-hidden #app { grid-template-columns: 300px minmax(0, 1fr); }
+  body.side-hidden.sidebar-hidden #app { grid-template-columns: minmax(0, 1fr); }
+  #btnPanel[aria-pressed="true"] { color: var(--text); }
+}
+@media (min-width: 1600px) {
+  body.side-hidden.pane-open:not(.pane-expanded) #app { grid-template-columns: 300px minmax(0, 1fr) var(--pane-w); }
+  body.side-hidden.pane-open.sidebar-hidden:not(.pane-expanded) #app { grid-template-columns: minmax(0, 1fr) var(--pane-w); }
+}
+@media (max-width: 759px) { #btnPanel { display: none !important; } }
