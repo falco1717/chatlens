@@ -146,26 +146,28 @@
         <div id="queueList" class="queueList hidden" aria-label="Queued messages"></div>
         <div class="composerBox desk">
           <div class="files" id="replyFiles"></div>
-          <textarea id="reply" rows="1" enterkeyhint="send" placeholder="Type / for commands"></textarea>
           <div class="cbRow">
-            <button type="button" class="attachBtn" data-target="reply" aria-label="Add" title="Add files or photos"><svg><use href="#i-plus"/></svg></button>
+            <button type="button" id="plusBtn" class="attachBtn" data-target="reply" aria-label="Add" aria-haspopup="menu" title="Add files, photos and more"><svg><use href="#i-plus"/></svg></button>
+            <textarea id="reply" rows="1" enterkeyhint="send" placeholder="Type / for commands"></textarea>
+            <button type="button" id="voiceBtn" class="micBtn voiceBtn" aria-pressed="false" aria-label="Voice mode" title="Voice mode: talk hands-free; a pause sends"><svg><use href="#i-cz-wave"/></svg></button>
             <button type="button" class="micBtn" data-target="reply" aria-label="Dictate" title="Dictate"><svg><use href="#i-mic"/></svg></button>
-            <button type="button" id="permBtn" class="chinBtn permBtn" aria-haspopup="menu" aria-label="Permission mode"></button>
-            <span class="fill"></span>
-            <button type="button" id="modelBtn" class="chinBtn modelBtn" aria-haspopup="menu" title="Model"></button>
-            <button type="button" id="usageRing" class="usageRing hidden" aria-label="View usage limits" aria-haspopup="dialog"><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="7.5"/><circle class="fillArc" cx="10" cy="10" r="7.5"/></svg></button>
             <button type="submit" class="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
           </div>
-          <div id="usagePop" class="usagePop hidden" role="dialog" aria-label="Usage"></div>
         </div>
         <div class="cbMeta">
           <span id="replyEnv" class="envChip"></span>
-          <label class="asMe hidden" id="asMeWrap" title="On: counts as your own message, so approvals work; the desktop window shows it after it reloads. Off: relayed into the open window live, but it can't approve anything."><input type="checkbox" id="asMe"> Send as me</label>
+          <span id="replyPc" class="envChip pcChip"></span>
           <span class="fill"></span>
           <span id="histHint" class="histHint hidden"></span>
-          <!-- the values behind the model and permission menus in the box -->
+          <button type="button" id="modelBtn" class="metaBtn modelBtn" aria-haspopup="menu" title="Model"></button>
+          <span id="permChip" class="permChip"><button type="button" id="permBtn" class="metaBtn permBtn" aria-haspopup="menu" aria-label="Permission mode"></button><button type="button" id="permReset" class="permReset hidden" aria-label="Back to the default mode"><svg><use href="#i-close"/></svg></button></span>
+          <button type="button" id="usageRing" class="usageBar hidden" aria-label="View usage limits" aria-haspopup="dialog"><i></i></button>
+          <div id="usagePop" class="usagePop hidden" role="dialog" aria-label="Usage"></div>
+          <!-- Send as me lives in the + menu; this checkbox keeps the choice -->
+          <label class="asMe hidden" id="asMeWrap"><input type="checkbox" id="asMe"> Send as me</label>
+          <!-- the values behind the model and permission menus -->
           <select id="replyModel" class="ghost hidden" aria-label="Model"></select>
-          <button type="button" id="replyFast" class="ghost fastBtn" aria-pressed="false" aria-label="Fast mode" aria-keyshortcuts="Control+Alt+F"><svg><use href="#i-bolt"/></svg>Fast</button>
+          <button type="button" id="replyFast" class="ghost fastBtn hidden" aria-pressed="false" aria-label="Fast mode" aria-keyshortcuts="Control+Alt+F" tabindex="-1"><svg><use href="#i-bolt"/></svg>Fast</button>
           <select id="replyEffort" class="ghost hidden" aria-label="Effort">
             <option value="low">Low</option>
             <option value="medium">Medium</option>
@@ -217,6 +219,7 @@
         <button type="button" role="tab" data-side="details">Details</button>
         <button type="button" role="tab" data-side="assistant">Ask Claude</button>
         <span class="fill"></span>
+        <button type="button" id="panelShow" class="icon panelShow" aria-label="Choose what the panel shows" aria-haspopup="menu" title="Show"><svg><use href="#i-list"/></svg></button>
         <button type="button" id="btnCloseSide" class="icon notDesktop" aria-label="Close panel"><svg><use href="#i-close"/></svg></button>
       </div>
       <div id="details" class="details"></div>

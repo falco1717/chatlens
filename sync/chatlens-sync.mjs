@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
-import { refreshDesktopApp, desktopSidebar, addToDesktopApp } from '../lib/desktop.mjs';
+import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp } from '../lib/desktop.mjs';
 import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork } from '../lib/pcjobs.mjs';
 import { promptArgs, promptSession, answerPrompt, askingAllowed, isReadOnly } from '../lib/prompts.mjs';
 import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
@@ -127,6 +127,8 @@ function deskMeta(j) {
     connectors: (Array.isArray(j.remoteMcpServersConfig) ? j.remoteMcpServersConfig : []).map((c) => ({ id: c.uuid, name: c.name })).filter((c) => c.name),
     branches: Array.isArray(j.workedBranches) ? j.workedBranches : [],
     folder: j.folderPlace?.cwd || j.originCwd || j.cwd || null,
+    // the saved environment it started from, and the other folders it works in
+    envId: j.startedFromEnvironmentId || null, dirs: Array.isArray(j.shellFolders) ? j.shellFolders.filter((x) => typeof x === 'string').slice(0, 20) : [],
     parent: j.spawnedFrom?.sessionId || j.forkedFromSessionId || null,
     prior: j.priorCliSessionIds || [],
     edges: (j.rewindEdges || []).map((e) => ({ from: e.parent, to: e.child, at: e.forkPoint || null })),
@@ -156,7 +158,11 @@ async function desktopIndex() {
   await walk(CFG.desktop, 0);
   // the app's own sidebar folders (e.g. "Work") and starred chats
   const place = desktopSidebar(path.dirname(CFG.desktop));
-  for (const m of Object.values(map)) Object.assign(m, place(m.desktopId));
+  const envs = desktopEnvironments(path.dirname(CFG.desktop));
+  for (const m of Object.values(map)) {
+    Object.assign(m, place(m.desktopId));
+    if (m.envId && envs.has(m.envId)) m.envName = envs.get(m.envId);
+  }
   return Buffer.from(JSON.stringify(map));
 }
 

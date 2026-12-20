@@ -12,6 +12,17 @@ document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style=
   <symbol id="i-cz-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-cz-grip" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></symbol>
   <symbol id="i-cz-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-wave" viewBox="0 0 24 24"><path d="M4 11v2M8 8v8M12 5v14M16 8v8M20 11v2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-cz-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v9.3A1.5 1.5 0 0 1 19 19.5H5a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-cube" viewBox="0 0 24 24"><path d="M12 3.2 4.5 7.3v9.4l7.5 4.1 7.5-4.1V7.3zM4.5 7.3 12 11.4l7.5-4.1M12 11.4v9.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-laptop" viewBox="0 0 24 24"><path d="M5.5 6.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1V15h-13zM3 15h18v1.8a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 16.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-note" viewBox="0 0 24 24"><path d="M5.5 5.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v8l-5 5h-7a1 1 0 0 1-1-1zM18.5 13.5h-4a1 1 0 0 0-1 1v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-brain" viewBox="0 0 24 24"><path d="M12 5.5a3 3 0 0 0-5.6-1.2A3 3 0 0 0 4.5 9a3 3 0 0 0 .6 5.3A3.2 3.2 0 0 0 9 18.8a3 3 0 0 0 3 1.2zM12 5.5a3 3 0 0 1 5.6-1.2A3 3 0 0 1 19.5 9a3 3 0 0 1-.6 5.3 3.2 3.2 0 0 1-3.9 4.5A3 3 0 0 1 12 20zM12 5.5V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-diffbox" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 8v6M9 11h6M9 16.5h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-cz-doc" viewBox="0 0 24 24"><path d="M6.5 4.5a1 1 0 0 1 1-1h6.5l4.5 4.5v11.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1zM14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-gear" viewBox="0 0 24 24"><path d="M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10.3 3.5h3.4l.5 2.4 1.7 1 2.3-.8 1.7 2.9-1.8 1.6v2l1.8 1.6-1.7 2.9-2.3-.8-1.7 1-.5 2.4h-3.4l-.5-2.4-1.7-1-2.3.8-1.7-2.9 1.8-1.6v-2L4.1 9l1.7-2.9 2.3.8 1.7-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cz-server" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13.5" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 7.5h.01M7.5 16.5h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-cz-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="1" fill="currentColor"/></symbol>
 </svg>`);
 
 const isTypingField = (el) => !!el?.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=""], [contenteditable="true"]');
@@ -38,33 +49,93 @@ function placeChinMenu() {
   if (!cmenu) return;
   const r = cmenu.anchor.getBoundingClientRect(), el = cmenu.el;
   const w = Math.min(el.offsetWidth, innerWidth - 16);
-  el.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
-  el.style.bottom = Math.max(8, innerHeight - r.top + 6) + 'px';
-  el.style.maxHeight = Math.max(160, r.top - 16) + 'px';
+  if (el.classList.contains('dropDown')) {
+    // opens below its button, right edges lined up (the side panel's Show menu)
+    el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+    el.style.top = (r.bottom + 6) + 'px';
+    el.style.maxHeight = Math.max(160, innerHeight - r.bottom - 16) + 'px';
+  } else {
+    // the model and mode menus open above the line under the box, from the button's right edge
+    const right = el.classList.contains('alignRight');
+    el.style.left = Math.max(8, Math.min(right ? r.right - w : r.left, innerWidth - w - 8)) + 'px';
+    el.style.bottom = Math.max(8, innerHeight - r.top + 6) + 'px';
+    el.style.maxHeight = Math.max(160, r.top - 16) + 'px';
+  }
+  placeSubMenu();
+}
+// A sub menu (Effort, More models) beside the row that opened it; on a phone it covers the menu, with a Back row.
+function openSubMenu(row, html, onPick) {
+  closeSubMenu();
+  if (!cmenu) return null;
+  const el = document.createElement('div');
+  el.className = 'chinMenu subMenu';
+  el.setAttribute('role', 'menu');
+  const narrow = innerWidth < 600;
+  el.innerHTML = (narrow ? `<button type="button" class="subBack" data-t="back"><svg><use href="#i-back"/></svg><span>Back</span></button>` : '') + html;
+  document.body.appendChild(el);
+  cmenu.sub = { el, row, onPick, narrow };
+  row.setAttribute('aria-expanded', 'true');
+  cmenu.el.querySelectorAll('.hasSub').forEach((x) => x.classList.toggle('subOpen', x === row));
+  placeSubMenu();
+  return el;
+}
+function placeSubMenu() {
+  const sub = cmenu?.sub;
+  if (!sub) return;
+  const m = cmenu.el.getBoundingClientRect(), r = sub.row.getBoundingClientRect(), el = sub.el;
+  const w = Math.min(el.offsetWidth, innerWidth - 16);
+  if (sub.narrow) {
+    el.style.left = Math.max(8, Math.min(m.left, innerWidth - w - 8)) + 'px';
+    el.style.bottom = (innerHeight - m.bottom) + 'px';
+    el.style.maxHeight = Math.max(160, m.bottom - 16) + 'px';
+    return;
+  }
+  const left = m.right + 4 + w <= innerWidth - 8 ? m.right + 4 : Math.max(8, m.left - w - 4);
+  el.style.left = left + 'px';
+  el.style.bottom = Math.max(8, innerHeight - r.bottom - 5) + 'px';
+  el.style.maxHeight = Math.max(160, r.bottom - 8) + 'px';
+}
+function closeSubMenu(refocus) {
+  const sub = cmenu?.sub;
+  if (!sub) return;
+  sub.el.remove();
+  sub.row.setAttribute('aria-expanded', 'false');
+  sub.row.classList.remove('subOpen');
+  cmenu.sub = null;
+  if (refocus) sub.row.focus();
 }
 function closeChinMenu(refocus) {
   if (!cmenu) return;
   const a = cmenu.anchor;
+  closeSubMenu();
   cmenu.el.remove();
   a.setAttribute('aria-expanded', 'false');
   cmenu = null;
   if (refocus) a.focus();
 }
 addEventListener('resize', placeChinMenu);
-document.addEventListener('mousedown', (e) => { if (cmenu && !cmenu.el.contains(e.target) && !cmenu.anchor.contains(e.target)) closeChinMenu(); });
+document.addEventListener('mousedown', (e) => { if (cmenu && !cmenu.el.contains(e.target) && !cmenu.sub?.el.contains(e.target) && !cmenu.anchor.contains(e.target)) closeChinMenu(); });
 document.addEventListener('click', (e) => {
   const b = cmenu && e.target.closest('.chinMenu [data-v]');
-  if (b && !b.disabled) { const m = cmenu; closeChinMenu(true); m.onPick(b.dataset.v, b); }
+  if (b && !b.disabled) { const pick = cmenu.sub?.el.contains(b) ? cmenu.sub.onPick : cmenu.onPick; closeChinMenu(true); pick(b.dataset.v, b); }
+  // toggles keep the menu open; Back on a phone returns to the menu
+  const t = cmenu && e.target.closest('.chinMenu [data-t]');
+  if (t && !t.disabled) { if (t.dataset.t === 'back') return closeSubMenu(true); (cmenu.sub?.el.contains(t) ? cmenu.sub.onToggle : cmenu.onToggle)?.(t.dataset.t, t); }
 });
 document.addEventListener('keydown', (e) => {
   if (!cmenu) return;
-  const items = [...cmenu.el.querySelectorAll('[data-v]:not([disabled])')].filter((x) => x.offsetParent);
+  const inSub = !!cmenu.sub?.el.contains(document.activeElement);
+  const box = inSub ? cmenu.sub.el : cmenu.el;
+  const items = [...box.querySelectorAll('[data-v]:not([disabled]), [data-t]:not([disabled]), .hasSub')].filter((x) => x.offsetParent);
   const at = items.indexOf(document.activeElement);
+  if (e.key === 'Escape' && cmenu.sub) { e.preventDefault(); e.stopImmediatePropagation(); closeSubMenu(true); return; }
+  if (e.key === 'ArrowRight' && document.activeElement?.classList.contains('hasSub')) { e.preventDefault(); document.activeElement.click(); return; }
+  if (e.key === 'ArrowLeft' && inSub) { e.preventDefault(); closeSubMenu(true); return; }
   if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeChinMenu(true); }
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1) + (at < 0 && e.key === 'ArrowUp' ? 1 : 0)) % items.length]?.focus(); }
   else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1]?.focus(); }
   else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    const b = cmenu.el.querySelector(`[data-key="${e.key}"]`);
+    const b = box.querySelector(`[data-key="${e.key}"]`);
     if (b) { e.preventDefault(); b.click(); }
   } else if (e.key === 'Tab') closeChinMenu();
 }, true);
@@ -92,94 +163,228 @@ function openPermMenu() {
     + `<div class="menuFoot">ChatLens's own setting for this chat, separate from the desktop app's.</div>`, (v) => {
     $('#replyPerm').value = v;
     $('#replyPerm').dispatchEvent(new Event('change'));
-  }, 'permMenu');
+  }, 'permMenu alignRight');
 }
 $('#permBtn').addEventListener('click', openPermMenu);
+// The x on the mode chip: back to ChatLens's default mode for its chats.
+const PERM_DEFAULT = 'bypassPermissions';
+$('#permReset').addEventListener('click', () => {
+  closeChinMenu();
+  $('#replyPerm').value = PERM_DEFAULT;
+  $('#replyPerm').dispatchEvent(new Event('change'));
+});
 
 // ---------------- model and effort ----------------
-// The desktop app's catalog: main section, then "More models".
+// The desktop app's menu: four models (1-4), then Effort › and More models › as menus beside it.
 const MODEL_MAIN = [
-  { id: 'claude-opus-5-5', name: 'Opus 5.5', desc: 'For complex work and everyday tasks' },
-  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', desc: 'Most efficient for simpler tasks' },
-  { id: 'claude-fable-5-2', name: 'Fable 5.2', desc: 'For your toughest challenges' },
-  { id: 'claude-haiku-5-5', name: 'Haiku 5.5', desc: 'Fastest for quick answers' },
+  { id: 'claude-opus-5-5', name: 'Opus 5.5' }, { id: 'claude-fable-5-2', name: 'Fable 5.2' },
+  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' }, { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
 ];
 const MODEL_MORE = [['claude-fable-5-1', 'Fable 5.1'], ['claude-haiku-4-5', 'Haiku 4.5'], ['claude-sonnet-5', 'Sonnet 5'], ['claude-opus-5', 'Opus 5'], ['claude-fable-5', 'Fable 5'],
-  ['claude-opus-4-8', 'Opus 4.8'], ['claude-opus-4-7', 'Opus 4.7'], ['claude-opus-4-6', 'Opus 4.6'], ['claude-sonnet-4-6', 'Sonnet 4.6'], ['claude-opus-4-1', 'Opus 4.1']].map(([id, name]) => ({ id, name }));
-// "Extra" stays Extra (the user's choice); Ultracode is ChatLens's own extra level.
+  ['claude-opus-4-8', 'Opus 4.8'], ['claude-opus-4-7', 'Opus 4.7'], ['claude-opus-4-6', 'Opus 4.6'], ['claude-sonnet-4-6', 'Sonnet 4.6']].map(([id, name]) => ({ id, name }));
+// "Extra" stays Extra (the user's choice). Ultracode is a switch under the levels; ChatLens sends it as Max effort plus Ultracode.
 const EFFORT_LEVELS = [
   { v: 'low', label: 'Low' }, { v: 'medium', label: 'Medium', badge: 'Recommended' }, { v: 'high', label: 'High' }, { v: 'xhigh', label: 'Extra' },
-  { v: 'max', label: 'Max', badge: 'High usage', tip: 'May use excessive tokens resulting in long response times and may hit token limits. Use sparingly for the hardest tasks.' },
-  { v: 'ultracode', label: 'Ultracode', tip: 'Max effort, and Claude runs substantive work as multi-agent workflows, which can use much more of your usage. For this chat in ChatLens.' },
+  { v: 'max', label: 'Max', warn: '3.5× or more usage' },
 ];
+const EFFORT_HEAD = 'Higher effort means more thorough responses, but takes longer and uses your limits faster.';
+const effortLabel = (v) => (v === 'ultracode' ? 'Ultracode' : EFFORT_LEVELS.find((x) => x.v === v)?.label || '');
 const modelName = (id) => [...MODEL_MAIN, ...MODEL_MORE].find((m) => m.id === id)?.name || modelLabel(id || '');
-let showMoreModels = false;
+const checkSvg = '<svg class="mCheck"><use href="#i-cz-check"/></svg>';
+function pickModel(id) { setSel($('#replyModel'), id, modelName(id)); $('#replyModel').dispatchEvent(new Event('change')); }
+function pickEffort(v) { setSel($('#replyEffort'), v, effortLabel(v)); $('#replyEffort').dispatchEvent(new Event('change')); }
 function openModelMenu() {
   if (!composerShown()) return;
   if (cmenu?.anchor === $('#modelBtn')) return closeChinMenu(true);
   const cur = $('#replyModel').value, eff = $('#replyEffort').value;
   const known = [...MODEL_MAIN, ...MODEL_MORE].some((m) => m.id === cur);
-  showMoreModels = showMoreModels || MODEL_MORE.some((m) => m.id === cur);
+  // the selected model shows a check where the others show their number
   const item = (m, k) => `<button type="button" role="menuitemradio" aria-checked="${m.id === cur}" data-v="m:${esc(m.id)}" ${k ? `data-key="${k}"` : ''}>
-      <span class="mText"><b>${esc(m.name)}</b>${m.desc ? `<small>${esc(m.desc)}</small>` : ''}</span>${k ? `<kbd>${k}</kbd>` : ''}<svg class="mCheck"><use href="#i-cz-check"/></svg></button>`;
-  const el = openChinMenu($('#modelBtn'), `<div class="menuHead">Model</div>`
-    + (cur && !known ? item({ id: cur, name: modelName(cur), desc: 'This chat\'s model' }, 0) : '')
+      <span class="mText"><b>${esc(m.name)}</b></span>${m.id === cur ? checkSvg : k > 1 ? `<span class="mNum">${k}</span>` : ''}</button>`;
+  const el = openChinMenu($('#modelBtn'), (cur && !known ? item({ id: cur, name: modelName(cur) }, 0) : '')
     + MODEL_MAIN.map((m, k) => item(m, k + 1)).join('')
-    + `<button type="button" class="moreModels" aria-expanded="${showMoreModels}"><span>More models</span><svg><use href="#i-cz-right"/></svg></button>`
-    + `<div class="moreList ${showMoreModels ? '' : 'hidden'}">${MODEL_MORE.map((m) => item(m, 0)).join('')}</div>`
-    + fastRowHTML()
-    + `<div class="menuSep"></div><div class="menuHead">Effort</div><div class="menuDesc">Higher effort means more thorough responses, but takes longer and uses your limits faster.</div>`
-    + EFFORT_LEVELS.map((x) => `<button type="button" role="menuitemradio" aria-checked="${x.v === eff}" data-v="e:${x.v}" ${x.tip ? `title="${esc(x.tip)}"` : ''}>
-      <span class="mText"><b>${esc(x.label)}</b></span>${x.badge ? `<span class="mBadge">${esc(x.badge)}</span>` : ''}<svg class="mCheck"><use href="#i-cz-check"/></svg></button>`).join(''),
-  (v) => {
-    if (v === 'fast') return $('#replyFast')?.click();
-    const [kind, val] = [v.slice(0, 1), v.slice(2)];
-    const sel = kind === 'm' ? $('#replyModel') : $('#replyEffort');
-    setSel(sel, val, kind === 'm' ? modelName(val) : val);
-    sel.dispatchEvent(new Event('change'));
-  }, 'modelMenu');
-  el.querySelector('.moreModels').onclick = (e) => {
-    showMoreModels = !showMoreModels;
-    e.currentTarget.setAttribute('aria-expanded', showMoreModels);
-    el.querySelector('.moreList').classList.toggle('hidden', !showMoreModels);
-    placeChinMenu();
+    + `<div class="menuSep"></div>`
+    + `<button type="button" class="hasSub" data-sub="effort" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>Effort</b></span><span class="mVal">${esc(eff === 'ultracode' ? 'Max' : effortLabel(eff))}</span><svg class="mChev"><use href="#i-cz-right"/></svg></button>`
+    + `<button type="button" class="hasSub" data-sub="more" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>More models</b></span><svg class="mChev"><use href="#i-cz-right"/></svg></button>`,
+  (v) => pickModel(v.slice(2)), 'modelMenu alignRight');
+  const open = (row) => (row.dataset.sub === 'effort' ? openEffortSub(row) : openMoreSub(row));
+  el.querySelectorAll('.hasSub').forEach((row) => {
+    row.onclick = () => (cmenu?.sub?.row === row && !cmenu.sub.narrow ? closeSubMenu() : open(row));
+    // a mouse opens them by resting on the row, as in the app
+    row.onmouseenter = () => { if (!coarse && innerWidth >= 600 && cmenu?.sub?.row !== row) open(row); };
+  });
+  el.querySelectorAll('[data-v]').forEach((b) => (b.onmouseenter = () => { if (!coarse && innerWidth >= 600) closeSubMenu(); }));
+}
+function openMoreSub(row) {
+  const cur = $('#replyModel').value;
+  const el = openSubMenu(row, MODEL_MORE.map((m) => `<button type="button" role="menuitemradio" aria-checked="${m.id === cur}" data-v="${esc(m.id)}"><span class="mText"><b>${esc(m.name)}</b></span>${m.id === cur ? checkSvg : ''}</button>`).join(''), pickModel);
+  el?.classList.add('moreSub');
+}
+function effortSubHTML() {
+  const eff = $('#replyEffort').value, ultra = eff === 'ultracode';
+  const level = ultra ? 'max' : eff;
+  const b = $('#replyFast');
+  return `<div class="menuDesc">${esc(EFFORT_HEAD)}</div>`
+    + EFFORT_LEVELS.map((x, k) => `<button type="button" role="menuitemradio" aria-checked="${x.v === level}" data-v="${x.v}" data-key="${k + 1}">
+      <span class="mText row"><b>${esc(x.label)}</b>${x.badge ? `<span class="mBadge">${esc(x.badge)}</span>` : ''}${x.warn ? `<span class="mBadge warn"><svg><use href="#i-cz-warn"/></svg>${esc(x.warn)}</span>` : ''}</span>${x.v === level ? checkSvg : ''}</button>`).join('')
+    + `<div class="menuSep"></div>`
+    + `<button type="button" role="menuitemcheckbox" aria-checked="${ultra}" data-t="ultracode" title="Max effort, and Claude runs substantive work as multi-agent workflows, which can use much more of your usage. For this chat in ChatLens.">
+      <span class="mText"><b>Ultracode</b><small>Big coding tasks. Claude plans and runs the workflow.</small></span><span class="mSwitch"></span></button>`
+    + (b ? `<button type="button" role="menuitemcheckbox" aria-checked="${fastIsOn()}" data-t="fast" ${b.disabled ? 'disabled' : ''} title="${esc(b.title || '')}">
+      <span class="mText"><b>Fast mode</b><small>${esc(b.disabled ? (fastBlocked() || "Not available for this model") : 'Faster output, charged at a higher rate. Ctrl+Alt+F')}</small></span><span class="mSwitch"></span></button>` : '');
+}
+function openEffortSub(row) {
+  const el = openSubMenu(row, effortSubHTML(), (v) => pickEffort(v));
+  if (!el) return;
+  el.classList.add('effortSub');
+  cmenu.sub.onToggle = (t) => {
+    if (t === 'ultracode') {
+      const on = $('#replyEffort').value === 'ultracode';
+      if (!on) ls.set('effortBeforeUltra', $('#replyEffort').value);
+      pickEffort(on ? (ls.get('effortBeforeUltra', 'high') || 'high') : 'ultracode');
+    } else if (t === 'fast') $('#replyFast')?.click();
+    el.innerHTML = (cmenu.sub.narrow ? `<button type="button" class="subBack" data-t="back"><svg><use href="#i-back"/></svg><span>Back</span></button>` : '') + effortSubHTML();
+    const v = cmenu.el.querySelector('[data-sub="effort"] .mVal');
+    if (v) v.textContent = $('#replyEffort').value === 'ultracode' ? 'Max' : effortLabel($('#replyEffort').value);
+    el.querySelector(`[data-t="${t}"]`)?.focus();
   };
 }
 $('#modelBtn').addEventListener('click', openModelMenu);
-// The effort selector on its own (Ctrl+Shift+E), as in the desktop app.
+// The effort selector on its own (Ctrl+Shift+E): the model menu with Effort open.
 function openEffortMenu() {
   if (!composerShown()) return;
-  if (cmenu?.anchor === $('#modelBtn')) return closeChinMenu(true);
-  const eff = $('#replyEffort').value;
-  openChinMenu($('#modelBtn'), `<div class="menuHead">Effort</div><div class="menuDesc">Higher effort means more thorough responses, but takes longer and uses your limits faster.</div>`
-    + EFFORT_LEVELS.map((x, k) => `<button type="button" role="menuitemradio" aria-checked="${x.v === eff}" data-v="${x.v}" data-key="${k + 1}" ${x.tip ? `title="${esc(x.tip)}"` : ''}>
-      <span class="mText"><b>${esc(x.label)}</b></span>${x.badge ? `<span class="mBadge">${esc(x.badge)}</span>` : ''}<kbd>${k + 1}</kbd><svg class="mCheck"><use href="#i-cz-check"/></svg></button>`).join(''),
-  (v) => { setSel($('#replyEffort'), v, v); $('#replyEffort').dispatchEvent(new Event('change')); }, 'modelMenu effortMenu');
+  if (cmenu?.anchor !== $('#modelBtn')) openModelMenu();
+  const row = cmenu?.el.querySelector('[data-sub="effort"]');
+  if (row) { openEffortSub(row); cmenu.sub?.el.querySelector('[aria-checked="true"]')?.focus(); }
 }
-// Fast mode sits in the model menu, as in the desktop app; the Fast button (Ctrl+Alt+F) keeps the per-chat setting.
+// Fast mode is a switch in the Effort menu; the hidden Fast button (Ctrl+Alt+F) keeps the per-chat setting.
 const fastIsOn = () => typeof fastOn === 'function' && fastOn();
-function fastRowHTML() {
-  const b = $('#replyFast');
-  if (!b) return '';
-  return `<div class="menuSep"></div><button type="button" role="menuitemcheckbox" aria-checked="${fastIsOn()}" data-v="fast" ${b.disabled ? 'disabled' : ''} title="${esc(b.title || '')}">
-      <svg class="mIcon"><use href="#i-cz-bolt"/></svg><span class="mText"><b>Fast mode</b><small>Faster output, charged at a higher rate</small></span><kbd>Ctrl+Alt+F</kbd><span class="mSwitch"></span></button>`;
-}
 
-// Trigger texts: "Manual" / "Opus 5.5 High", like the desktop app.
+// Trigger texts like the desktop app: "Opus 5.5 High" (effort dimmer), the mode chip, Local or the PC.
 function syncComposerControls() {
   const m = permMode();
   const pb = $('#permBtn');
-  pb.innerHTML = `<svg><use href="#i-${m.icon}"/></svg><span class="long">${esc(m.label)}</span><span class="short">${esc(m.short || m.label)}</span><svg class="caret"><use href="#i-down"/></svg>`;
-  pb.classList.toggle('warn', !!m.warn);
+  pb.textContent = m.label;
   pb.setAttribute('aria-label', `Permission mode: ${m.label}`);
   pb.title = m.v === 'bypassPermissions' ? 'Claude can modify or delete files without asking' : m.desc;
-  const eff = EFFORT_LEVELS.find((x) => x.v === $('#replyEffort').value);
+  // a mode other than the default shows as an orange chip with an x; Plan is plain text
+  const chip = $('#permChip');
+  chip.classList.toggle('isChip', m.v !== 'plan');
+  chip.classList.toggle('warn', m.v !== 'plan');
+  $('#permReset').classList.toggle('hidden', m.v === PERM_DEFAULT || m.v === 'plan');
+  $('#permReset').title = `Back to ${PERM_MODES.find((x) => x.v === PERM_DEFAULT).label}`;
   const name = modelName($('#replyModel').value);
   const mb = $('#modelBtn');
-  mb.innerHTML = `<span>${esc([name, fastIsOn() && 'Fast', eff?.label].filter(Boolean).join(' '))}</span><svg class="caret"><use href="#i-down"/></svg>`;
-  mb.setAttribute('aria-label', `Model: ${name}`);
+  mb.innerHTML = `<span>${esc(name)}</span>${fastIsOn() ? '<span class="mFast">Fast</span>' : ''}<span class="mEff">${esc(effortLabel($('#replyEffort').value))}</span>`;
+  mb.setAttribute('aria-label', `Model: ${name}, effort ${effortLabel($('#replyEffort').value)}`);
   if (typeof renderUsage === 'function') renderUsage();
 }
+
+// ---------------- + : add files, slash commands, Send as me ----------------
+function openPlusMenu() {
+  const b = $('#plusBtn');
+  if (cmenu?.anchor === b) return closeChinMenu(true);
+  const asMeShown = !$('#asMeWrap').classList.contains('hidden');
+  openChinMenu(b, `<button type="button" role="menuitem" data-v="files"><svg class="mIcon"><use href="#i-clip"/></svg><span class="mText"><b>Add files or photos</b></span></button>`
+    + `<button type="button" role="menuitem" data-v="slash"><span class="mIcon slashIcon">/</span><span class="mText"><b>Slash commands</b></span></button>`
+    + (asMeShown ? `<div class="menuSep"></div><button type="button" role="menuitemcheckbox" aria-checked="${$('#asMe').checked}" data-t="asme" title="${esc(ASME_TIP)}">
+      <span class="mText"><b>Send as me</b><small>Counts as your own message, so approvals work; the desktop window shows it after it reloads</small></span><span class="mSwitch"></span></button>` : ''),
+  (v) => {
+    if (v === 'files') { pickTarget = 'reply'; $('#filePicker').click(); }
+    else { const ta = $('#reply'); if (!ta.value.startsWith('/')) ta.value = '/' + ta.value; ta.focus(); ta.setSelectionRange(1, 1); ta.dispatchEvent(new Event('input', { bubbles: true })); }
+  }, 'plusMenu');
+  cmenu.onToggle = (t, el) => {
+    if (t !== 'asme') return;
+    $('#asMe').checked = !$('#asMe').checked;
+    $('#asMe').dispatchEvent(new Event('change'));
+    el.setAttribute('aria-checked', $('#asMe').checked);
+  };
+}
+const ASME_TIP = 'On: counts as your own message, so approvals work; the desktop window shows it after it reloads. Off: relayed into the open window live, but it can\'t approve anything.';
+$('#plusBtn').onclick = openPlusMenu;
+
+// ---------------- voice mode (the waveform) ----------------
+// Hands-free: talks to type, and a pause of about 2 seconds sends what you said; it keeps listening for the next
+// message until you turn it off. Uses the browser's speech recognition, like the mic.
+const VOICE_PAUSE_MS = 2000;
+let voice = null; // { rec, timer }
+function voiceUi() {
+  const b = $('#voiceBtn'), on = !!voice;
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', on ? 'Turn off voice mode' : 'Voice mode');
+  if (SpeechRec) b.title = on ? 'Voice mode on: listening. Pause for 2 seconds to send. Click to turn off.' : 'Voice mode: talk hands-free; a pause of 2 seconds sends';
+  state.voiceOn = on;
+  if (typeof setReplyPlaceholder === 'function') setReplyPlaceholder();
+}
+function voiceListen() {
+  if (!voice) return;
+  const ta = $('#reply');
+  const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
+  let said = '';
+  const rec = new SpeechRec();
+  rec.lang = navigator.language || 'en-US';
+  rec.interimResults = true;
+  rec.continuous = true;
+  voice.rec = rec;
+  rec.onresult = (e) => {
+    if (voice?.rec !== rec) return;
+    let interim = '';
+    for (let k = e.resultIndex; k < e.results.length; k++) {
+      if (e.results[k].isFinal) said += e.results[k][0].transcript; else interim += e.results[k][0].transcript;
+    }
+    ta.value = base + said + interim; autoGrow(ta); updateSendButton(); setReplyPlaceholder();
+    clearTimeout(voice.timer);
+    if ((said + interim).trim()) voice.timer = setTimeout(voiceSend, VOICE_PAUSE_MS);
+  };
+  rec.onerror = (e) => {
+    if (!['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) return;
+    replyNotice(e.error === 'audio-capture' ? 'Voice mode found no microphone.' : 'The browser blocked the microphone. Allow it for this site to use voice mode.', true);
+    voiceStop();
+  };
+  // the browser ends a session now and then: keep listening while voice mode is on
+  rec.onend = () => { if (voice?.rec === rec) { voice.rec = null; setTimeout(() => { if (voice && !voice.rec) voiceListen(); }, 250); } };
+  try { rec.start(); } catch { voiceStop(); }
+}
+function voiceSend() {
+  if (!voice) return;
+  if (!$('#reply').value.trim() || $('#reply').disabled) return;
+  const r = voice.rec; voice.rec = null;
+  try { r?.abort(); } catch { /* already ended */ }
+  $('#replyBar').requestSubmit();
+  setTimeout(() => { if (voice && !voice.rec) voiceListen(); }, 400);
+}
+function voiceStart() {
+  if (!SpeechRec || voice) return;
+  if (dictation) dictation.stop();
+  voice = { rec: null, timer: 0 };
+  voiceUi();
+  voiceListen();
+  $('#reply').focus();
+}
+function voiceStop() {
+  const v = voice;
+  voice = null;
+  if (v) { clearTimeout(v.timer); try { v.rec?.abort(); } catch { /* ended */ } }
+  voiceUi();
+}
+if (!SpeechRec) {
+  $('#voiceBtn').disabled = true;
+  $('#voiceBtn').title = 'Voice mode needs speech recognition, which this browser doesn\'t have. Try Chrome or Edge.';
+} else $('#voiceBtn').onclick = () => (voice ? voiceStop() : voiceStart());
+// leaving the chat turns it off
+addEventListener('hashchange', () => { if (voice) voiceStop(); });
+
+// ---------------- one line until it needs more ----------------
+// Like the app: + | text | buttons on one line; once the text wraps (or files are attached) it gets the full width.
+const autoGrowBase = autoGrow;
+function fitComposer() {
+  const ta = $('#reply'), box = ta.closest('.composerBox');
+  if (!ta.value) box.classList.remove('tall');
+  else if (!box.classList.contains('tall') && (ta.value.includes('\n') || ta.scrollHeight > 52)) box.classList.add('tall');
+  autoGrowBase(ta);
+}
+autoGrow = (el) => (el?.id === 'reply' ? fitComposer() : autoGrowBase(el));
 
 // ---------------- the queue above the box ----------------
 // Messages queued while Claude works (Ctrl+Enter) wait on the server and go in, in order, when
@@ -509,3 +714,5 @@ new MutationObserver(busyHint).observe($('#replyBar .send'), { attributes: true,
 for (const id of ['#replyModel', '#replyEffort', '#replyPerm']) $(id).addEventListener('change', syncComposerControls);
 if ($('#replyFast')) new MutationObserver(syncComposerControls).observe($('#replyFast'), { attributes: true, attributeFilter: ['aria-pressed', 'disabled'] });
 syncComposerControls();
+// a menu never outlives the chat it was opened on
+addEventListener('hashchange', () => closeChinMenu());

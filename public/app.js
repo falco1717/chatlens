@@ -2837,10 +2837,22 @@ function applyChatSettings() {
   $('#replyPerm').classList.toggle('danger', perm === 'bypassPermissions');
   state.fastPicked = !!(o.fast ?? st.fast);
   drawFast();
-  const li = state.chat && state.byId?.get(state.chat.session_id);
-  const where = state.newChat ? 'new chat' : li ? folderLabel(li) : baseName(state.chat?.cwd || '');
-  $('#replyEnv').innerHTML = `<svg><use href="#i-box"/></svg>${esc(state.newChat ? (state.pcName || 'your PC') : PC())}${where ? ` · ${esc(where)}` : ''}`;
+  drawEnvChips();
   if (typeof syncComposerControls === 'function') syncComposerControls();
+}
+// Under the box, left: the chat's folder (a saved environment shows its cube) and Local, or the PC when there are several.
+function drawEnvChips() {
+  const li = state.chat && state.byId?.get(state.chat.session_id);
+  const full = state.newChat ? '' : li?.folder || li?.cwd || state.chat?.cwd || '';
+  const env = !state.newChat && state.details?.sid === state.chat?.session_id ? state.details.d.env?.name : null;
+  const name = state.newChat ? 'New session' : env || (li ? folderLabel(li) : baseName(full)) || 'No folder';
+  const e = $('#replyEnv');
+  e.innerHTML = `<svg><use href="#i-cz-${env ? 'cube' : 'folder'}"/></svg><span>${esc(name)}</span>`;
+  e.title = full || '';
+  const multi = state.pcs?.length > 1;
+  const pc = $('#replyPc');
+  pc.innerHTML = `<svg><use href="#i-cz-laptop"/></svg><span>${esc(multi ? (state.newChat ? (state.pcName || 'your PC') : PC()) : 'Local')}</span>`;
+  pc.title = multi ? 'The PC this chat runs on' : `Runs on ${state.newChat ? (state.pcName || 'your PC') : PC()}`;
 }
 function chatOptsChanged() {
   const key = optsKey();
@@ -2891,10 +2903,11 @@ function fastResult(d) {
 // The browser's own speech recognition (Chrome and Edge send the audio to their speech service).
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 let dictation = null;
-document.querySelectorAll('.micBtn').forEach((b) => {
+document.querySelectorAll('.micBtn:not(.voiceBtn)').forEach((b) => {
   if (!SpeechRec) { b.classList.add('hidden'); return; }
   b.onclick = () => {
     if (dictation) { dictation.stop(); return; }
+    if (state.voiceOn && typeof voiceStop === 'function') voiceStop(); // the mic and voice mode don't listen at once
     const ta = $('#' + b.dataset.target);
     const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
     let said = '';
@@ -2944,7 +2957,14 @@ document.querySelectorAll('.sideTabs [data-side]').forEach((b) => (b.onclick = (
 $('#btnCloseSide').onclick = () => closeClaude();
 setSideTab(state.sideTab);
 
-state.openSecs = new Set(ls.get('openSecs', ['tasks', 'background', 'env']));
+// The side panel, like the desktop app's right side: Environment, Goal, Usage, Connectors, Progress, Outputs,
+// Changes, Servers and Background tasks. Its list button picks which show (remembered); a heading folds its section.
+const PANEL_SHOW = [['goal', 'Goal'], ['usage', 'Usage'], ['connectors', 'Connectors'], ['outputs', 'Outputs'], ['changes', 'Changes'], ['servers', 'Servers'], ['background', 'Background tasks']];
+const PANEL_DEFAULT = { goal: true, usage: false, connectors: true, outputs: true, changes: true, servers: true, background: true };
+state.panelShow = { ...PANEL_DEFAULT, ...ls.get('panelShow', {}) };
+state.panelClosed = new Set(ls.get('panelClosed', []));
+state.panelMore = new Set(); // sections showing all their rows (Show more)
+state.panelInfo = false;     // the session facts under the environment's gear
 let detailsTimer = null;
 function detailsSoon() { clearTimeout(detailsTimer); detailsTimer = setTimeout(loadDetails, 4000); }
 async function loadDetails() {
@@ -2958,48 +2978,138 @@ async function loadDetails() {
     state.details = { sid, d };
   } catch (e) { if (state.chat?.session_id === sid) $('#details').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   renderDetails();
+  drawEnvChips(); // a saved environment's name shows under the box too
 }
+// Instructions says Add or Edit: whether the folder has its own CLAUDE.md (asked once per chat).
+function memoryLabel(sid) {
+  if (state.memInfo?.sid === sid) return state.memInfo.has == null ? '' : state.memInfo.has ? 'Edit' : 'Add';
+  state.memInfo = { sid, has: null };
+  api(`/api/chat/${sid}/memory`).then((r) => {
+    if (state.memInfo?.sid !== sid) return;
+    state.memInfo.has = (r.files || []).some((f) => f.exists && /^Project instructions/.test(f.label));
+    renderDetails();
+  }).catch(() => { if (state.memInfo?.sid === sid) state.memInfo.has = false; });
+  return '';
+}
+const rIco = (id) => `<svg class="rIco"><use href="#i-${id}"/></svg>`;
+const rNum = (n) => Number(n || 0).toLocaleString('en-US');
+function rSec(k, title, sum, body) {
+  const closed = state.panelClosed.has(k);
+  return `<section class="rSec${closed ? ' closed' : ''}" data-sec="${k}"><button type="button" class="rHead" data-fold="${k}" aria-expanded="${!closed}"><span class="rTitle">${esc(title)}</span><svg class="rChev"><use href="#i-cz-right"/></svg><span class="fill"></span>${sum !== '' && sum != null ? `<span class="rSum">${sum}</span>` : ''}</button>${closed ? '' : `<div class="rBody">${body}</div>`}</section>`;
+}
+// The first `n` rows, then Show more / Show less.
+function rLimit(k, rows, n) {
+  if (rows.length <= n) return rows.join('');
+  const all = state.panelMore.has(k);
+  return (all ? rows : rows.slice(0, n)).join('') + `<button type="button" class="rMore" data-more="${k}">${all ? 'Show less' : 'Show more'}</button>`;
+}
+const fileIcon = (f) => (/\.(md|mdx|txt|rst|log|csv|pdf|docx?)$/i.test(f) ? 'cz-doc' : 'cz-code');
 function renderDetails() {
   const box = $('#details');
   if (!box || state.sideTab !== 'details') return;
   const c = state.chat;
   if (state.newChat || c?._new) {
-    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permission mode picked in the message box. Its environment, tasks and files show here once it starts.</p></div>`;
+    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permission mode picked under the message box. Its environment, tasks and files show here once it starts.</p></div>`;
     return;
   }
-  if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, tasks, background work and the files it changed.</div>'; return; }
+  if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, connectors, outputs and changes.</div>'; return; }
   const det = state.details?.sid === c.session_id ? state.details.d : null;
   if (!det) { box.innerHTML = '<div class="dEmpty">Loading…</div>'; return; }
-  const open = (k) => (state.openSecs.has(k) ? 'open' : '');
-  const sec = (k, title, val, body) => `<details class="sideSec" data-sec="${k}" ${open(k)}><summary><span class="sTitle">${title}</span><svg class="chev"><use href="#i-down"/></svg><span class="fill"></span><span class="sVal">${val}</span></summary><div class="sBody">${body}</div></details>`;
-  const kv = (k, v, cls = '') => (v ? `<div class="kv"><span>${k}</span><b class="${cls}" title="${esc(v)}">${esc(v)}</b></div>` : '');
+  const show = state.panelShow, e = det.env;
   const live = state.byId?.get(c.session_id)?.live;
-  const e = det.env;
-  let html = `<div class="dStatus">${live ? liveDot(live) + esc(live.status === 'busy' ? 'Working' : live.desktop ? 'Open in the desktop app' : 'Running') : '<i class="ldot off"></i>Not running'}<span class="fill"></span><span class="muted">${esc(fmtShort(c.updated))}</span></div>`;
-  const plan = currentPlan(c.entries || []);
-  if (plan) html += sec('tasks', 'Tasks', `${plan.filter((x) => x.status === 'completed').length}/${plan.length}`, `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`);
-  const bg = det.background || [];
-  const running = bg.filter((b) => b.status === 'running').length;
-  if (bg.length) html += sec('background', 'Background tasks', running ? `${running} running` : bg.length, bg.map((b) => `<a class="bgRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="bgLabel">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(typeof taskGroup === 'function' ? { running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', ended: 'Ended' }[taskGroup(b.status)] : b.status)}</span></a>`).join('') + '<button type="button" class="dAllChanges" data-open-tasks>Open Background tasks</button>');
-  html += sec('env', 'Environment', esc(e.pc || ''), [
-    kv('PC', e.pc), kv('Folder', e.folder, 'path'), kv('Branch', e.branch || (e.branches || []).join(', ')),
-    kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
-    e.desktop ? kv('Permissions (desktop app)', e.perm && (PERM_LABEL[e.perm] || e.perm)) : '', kv(e.desktop ? 'Permissions (ChatLens)' : 'Permissions', PERM_LABEL[$('#replyPerm').value] || e.perm && (PERM_LABEL[e.perm] || e.perm)), kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)),
-    kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
-  ].join('') + (e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''));
-  const conn = det.connectors || [];
-  if (conn.length) html += sec('connectors', 'Connectors', `${conn.filter((x) => x.used).length || conn.length}`, conn.map((x) => `<div class="kv"><span>${esc(x.name)}</span><b class="muted">${x.used ? 'used here' : ''}</b></div>`).join(''));
-  const outs = det.outputs || [];
-  if (outs.length) {
-    const num = (a, d) => `<span class="add">+${a}</span><span class="del">−${d}</span>`;
-    html += sec('outputs', 'Outputs', outs.length, `<div class="filesCard">${outs.map((f, n) => `<div class="fcFile ${n >= 12 ? 'extra' : ''}"><button class="fcRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}"><span class="fcIcon">&lt;&gt;</span><span class="fcName">${esc(baseName(f.file))}</span>${num(f.add, f.del)}</button><div class="fcDiff hidden"></div></div>`).join('')}${outs.length > 12 ? `<button class="fcMore">Show ${outs.length - 12} more</button>` : ''}</div><button type="button" class="dAllChanges" data-open-changes>View all changes</button>`);
+  let html = '';
+
+  // Environment: the saved environment (gear: this session's facts), folder, other folders, branch, instructions, memory
+  const folder = String(e.folder || e.cwd || '').replace(/[\\/]+$/, '');
+  const fname = baseName(folder);
+  const parent = folder.slice(0, folder.length - fname.length).replace(/[\\/]+$/, '');
+  const gear = `<button type="button" class="rIcoBtn" data-env-info aria-expanded="${state.panelInfo}" aria-label="Session details" title="Session details"><svg><use href="#i-cz-gear"/></svg></button>`;
+  const kv = (k, v, cls = '') => (v ? `<div class="kv"><span>${k}</span><b class="${cls}" title="${esc(v)}">${esc(v)}</b></div>` : '');
+  const info = !state.panelInfo ? '' : `<div class="rInfo">${[
+    kv('Status', live ? (live.status === 'busy' ? 'Working' : live.desktop ? 'Open in the desktop app' : 'Running') : 'Not running'),
+    kv('PC', e.pc), kv('Model', e.model && modelLabel(e.model)), kv('Effort', e.effort && ({ xhigh: 'Extra', ultracode: 'Ultracode' }[e.effort] || e.effort[0].toUpperCase() + e.effort.slice(1))),
+    e.desktop ? kv('Permissions (desktop app)', e.perm && (PERM_LABEL[e.perm] || e.perm)) : '', kv(e.desktop ? 'Permissions (ChatLens)' : 'Permissions', PERM_LABEL[$('#replyPerm').value] || e.perm && (PERM_LABEL[e.perm] || e.perm)),
+    kv('Claude Code', e.version), kv('Started', e.created && fmtDate(e.created)), kv('Cost', e.cost != null ? `$${e.cost.toFixed(2)}` : ''), kv('App', e.desktop ? 'Claude desktop app' : 'Claude Code CLI'),
+  ].join('')}${e.desktop ? '<button type="button" class="dRefresh" data-refresh-desktop title="Restart the desktop app on the PC so this chat shows what was sent from ChatLens. Waits until no chat there is busy.">Refresh desktop app</button>' : ''}</div>`;
+  const mem = memoryLabel(c.session_id);
+  const envRows = [
+    e.name ? `<div class="rRow">${rIco('cz-cube')}<span class="rText">${esc(e.name)}</span>${gear}</div>` : '',
+    folder ? `<div class="rRow" title="${esc(folder)}">${rIco('cz-folder')}<span class="rText">${esc(fname)}${parent ? `<span class="rDim"> · ${esc(parent)}</span>` : ''}</span>${e.name ? '' : gear}</div>` : '',
+    info,
+    ...(e.dirs || []).map((d) => `<div class="rRow" title="${esc(d)}">${rIco('cz-folder')}<span class="rText">${esc(baseName(d))}</span></div>`),
+    e.branch || e.branches?.length ? `<div class="rRow">${rIco('branch')}<span class="rText">${esc(e.branch || e.branches.join(', '))}</span></div>` : '',
+    `<button type="button" class="rRow" data-memory title="CLAUDE.md for this folder">${rIco('cz-note')}<span class="rText">Instructions</span><span class="rAct">${mem}</span></button>`,
+    `<button type="button" class="rRow" data-memory title="The memory files Claude loads here">${rIco('cz-brain')}<span class="rText">Memory</span></button>`,
+  ];
+  html += rSec('env', 'Environment', esc(e.name || fname), envRows.join(''));
+
+  // Goal: the condition set with /goal
+  if (show.goal && det.goal) html += rSec('goal', 'Goal', det.goal.met ? 'Met' : 'Active', `<div class="rRow tall">${rIco('cz-target')}<span class="rText rWrap">${esc(det.goal.text)}</span>${det.goal.met ? '<span class="rAct ok">Met</span>' : ''}</div>`);
+
+  // Usage: the plan's limits and this chat's context
+  const u = state.usage, ctx = c.context;
+  if (show.usage && (u || ctx)) {
+    const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+    const bar = (label, x, extra = '') => `<div class="rUse"><div class="rUseTop"><span>${esc(label)}</span><b>${pct(x)}</b></div><div class="rUseBar ${x >= 0.9 ? 'crit' : ''}"><i style="width:${Math.min(100, Math.round((x || 0) * 100))}%"></i></div>${extra}</div>`;
+    const rows = [
+      u?.five_hour ? bar('5-hour limit', u.five_hour.utilization, `<small>${esc(resetText(u.five_hour))}</small>`) : '',
+      u?.seven_day ? bar('Weekly · All models', u.seven_day.utilization, `<small>${esc(resetText(u.seven_day))}</small>`) : '',
+      ctx && !ctx.compacted ? bar('Context', ctx.used / ctx.window, `<small>${fmtTokens(ctx.used)} / ${fmtTokens(ctx.window)}</small>`) : '',
+    ];
+    html += rSec('usage', 'Usage', u?.five_hour ? pct(u.five_hour.utilization) : '', rows.join(''));
   }
+
+  // Connectors: the chat's connectors and MCP servers; ones waiting for sign-in offer Connect
+  const conn = det.connectors || [];
+  if (show.connectors && conn.length) {
+    const auth = conn.filter((x) => x.state !== 'connected').length;
+    const rows = conn.map((x) => `<div class="rRow" title="${esc(x.name)}${x.used ? ' · used in this chat' : ''}"><span class="rAvatar">${esc(x.name.charAt(0).toUpperCase())}</span><span class="rText">${esc(x.name)}</span>${x.state !== 'connected' ? `<button type="button" class="rConnect" data-connect="${esc(x.name)}">${x.state === 'failed' ? 'Retry' : 'Connect'}</button>` : ''}</div>`);
+    html += rSec('connectors', 'Connectors', auth ? `${auth} to reconnect` : `${conn.length} connected`, rLimit('connectors', rows, 3));
+  }
+
+  // Progress: Claude's current task list
+  const plan = currentPlan(c.entries || []);
+  if (plan) html += rSec('progress', 'Progress', `${plan.filter((x) => x.status === 'completed').length}/${plan.length}`, `<div class="planCard">${plan.map((x) => `<div class="step ${x.status}"><i></i><span>${esc(x.text)}</span></div>`).join('')}</div>`);
+
+  // Outputs: files Claude wrote; a row opens its edits
+  const outs = det.outputs || [];
+  if (show.outputs && outs.length) {
+    const rows = outs.map((f) => `<div class="fcFile"><button type="button" class="fcRow rRow" data-refs="${esc(JSON.stringify(f.refs))}" title="${esc(f.file)}">${rIco(fileIcon(f.file))}<span class="rText">${esc(baseName(f.file))}</span></button><div class="fcDiff hidden"></div></div>`);
+    html += rSec('outputs', 'Outputs', outs.length, `<div class="filesCard rFiles">${rLimit('outputs', rows, 5)}</div>`);
+  }
+
+  // Changes: lines added and removed in this chat (opens the Changes pane), and its pull requests
+  const ch = det.changes || { add: 0, del: 0, files: 0 };
   const prs = det.prs || [];
-  if (prs.length) html += sec('prs', 'Pull requests', prs.length, prs.map((p) => `<a class="kv link" href="${esc(p.url)}" target="_blank" rel="noopener"><span>${esc(p.repo)}#${esc(p.n)}</span><b class="pr ${esc((p.state || '').toLowerCase())}">${esc((p.state || '').toLowerCase())}</b></a>`).join(''));
+  if (show.changes && (ch.files || prs.length)) {
+    const nums = `<span class="add">+${rNum(ch.add)}</span> <span class="del">−${rNum(ch.del)}</span>`;
+    const rows = [
+      ch.files ? `<button type="button" class="rRow" data-open-changes title="${ch.files} file${ch.files === 1 ? '' : 's'} changed · open Changes">${rIco('cz-diffbox')}<span class="rText rNums">${nums}</span></button>` : '',
+      ...prs.map((p) => `<a class="rRow" href="${esc(p.url)}" target="_blank" rel="noopener">${rIco('pr')}<span class="rText">${esc(p.repo)}#${esc(p.n)}</span><span class="rAct pr ${esc((p.state || '').toLowerCase())}">${esc((p.state || '').toLowerCase())}</span></a>`),
+    ];
+    html += rSec('changes', 'Changes', ch.files ? nums : prs.length, rows.join(''));
+  }
+
+  // Servers: background commands still running that look like a server
+  const servers = det.servers || [];
+  if (show.servers && servers.length) html += rSec('servers', 'Servers', `${servers.length} running`, servers.map((b) => `<a class="rRow" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}">${rIco('cz-server')}<span class="rText">${esc(b.label)}</span><span class="rAct ok">Running</span></a>`).join(''));
+
+  // Background tasks: commands and agents run in the background, then the chat's subagents
+  const bg = det.background || [], subs = det.subagents || [];
+  if (show.background && (bg.length || subs.length)) {
+    const running = bg.filter((b) => b.status === 'running').length;
+    const word = (st) => ({ running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', ended: 'Ended' }[typeof taskGroup === 'function' ? taskGroup(st) : st] || st);
+    const rows = [
+      ...bg.map((b) => `<a class="bgRow rRow ${esc(b.status)}" href="#/chat/${c.session_id}@${b.i}" title="${esc(b.label)}"><i class="bgDot"></i><span class="rText">${b.kind === 'agent' ? 'Agent: ' : ''}${esc(b.label)}</span><span class="bgWhen">${esc(word(b.status))}</span></a>`),
+      ...subs.map((a) => `<a class="rRow" href="#/chat/${c.session_id}/sub/${esc(a.id)}" title="Subagent · ${esc(a.description || a.id)}">${rIco('cz-code')}<span class="rText">${esc(a.description || a.id)}</span><span class="bgWhen">Subagent</span></a>`),
+    ];
+    html += rSec('background', 'Background tasks', running ? `${running} running` : bg.length + subs.length, rLimit('background', rows, 5) + (bg.length ? '<button type="button" class="rMore" data-open-tasks>Open Background tasks</button>' : ''));
+  }
+
+  // Linked chats: ones the desktop app started from this one
   const kids = c.desktop_id ? state.chats.filter((x) => x.parent_desktop_id === c.desktop_id && x.session_id !== c.session_id) : [];
-  if (kids.length) html += sec('linked', 'Linked chats', kids.length, kids.map((k) => `<a class="kv link" href="#/chat/${k.session_id}"><span>${esc(k.title)}</span><b class="muted">${k.archived ? 'archived' : esc(fmtShort(lastAt(k)))}</b></a>`).join(''));
-  const subs = det.subagents || [];
-  if (subs.length) html += sec('subagents', 'Subagents', subs.length, subs.map((a) => `<a class="kv link" href="#/chat/${c.session_id}/sub/${esc(a.id)}"><span>${esc(a.description || a.id)}</span><b class="muted">${a.entries}</b></a>`).join(''));
+  if (kids.length) html += rSec('linked', 'Linked chats', kids.length, kids.map((k) => `<a class="rRow" href="#/chat/${k.session_id}">${rIco('fork')}<span class="rText">${esc(k.title)}</span><span class="bgWhen">${k.archived ? 'archived' : esc(fmtShort(lastAt(k)))}</span></a>`).join(''));
+
   // Keep open file diffs open across refreshes.
   const openRows = new Set([...box.querySelectorAll('.fcRow.open')].map((r) => r.title));
   const y = box.scrollTop;
@@ -3007,12 +3117,40 @@ function renderDetails() {
   box.scrollTop = y;
   box.querySelectorAll('.fcRow').forEach((r) => { if (openRows.has(r.title)) openFileDiff(r, true); });
 }
-$('#details').addEventListener('toggle', (e) => {
-  const d = e.target.closest?.('.sideSec');
-  if (!d) return;
-  if (d.open) state.openSecs.add(d.dataset.sec); else state.openSecs.delete(d.dataset.sec);
-  ls.set('openSecs', [...state.openSecs]);
-}, true);
+$('#details').addEventListener('click', (ev) => {
+  const fold = ev.target.closest('[data-fold]');
+  if (fold) {
+    const k = fold.dataset.fold;
+    if (state.panelClosed.has(k)) state.panelClosed.delete(k); else state.panelClosed.add(k);
+    ls.set('panelClosed', [...state.panelClosed]);
+    return renderDetails();
+  }
+  const more = ev.target.closest('[data-more]');
+  if (more) { const k = more.dataset.more; if (state.panelMore.has(k)) state.panelMore.delete(k); else state.panelMore.add(k); return renderDetails(); }
+  if (ev.target.closest('[data-env-info]')) { state.panelInfo = !state.panelInfo; return renderDetails(); }
+  if (ev.target.closest('[data-memory]')) { if (state.chat && !state.newChat) cmdMemory(); return; }
+  const conn = ev.target.closest('[data-connect]');
+  if (conn) replyNotice(`<b>${esc(conn.dataset.connect)} needs you to sign in.</b> Connect it in the desktop app, or with /mcp in Claude Code on ${esc(PC())}; ChatLens can't sign in for you.`, true);
+});
+// The panel's list button: which sections show. Usage starts off, as in the app.
+function openPanelShow() {
+  const b = $('#panelShow');
+  if (cmenu?.anchor === b) return closeChinMenu(true);
+  const draw = () => `<div class="menuHead">Show</div>` + PANEL_SHOW.map(([k, label]) => `<button type="button" role="menuitemcheckbox" aria-checked="${!!state.panelShow[k]}" data-t="${k}"><span class="mBox"></span><span class="mText"><b>${esc(label)}</b></span></button>`).join('')
+    + `<div class="menuSep"></div><button type="button" role="menuitem" data-v="reset">Reset to defaults</button>`;
+  openChinMenu(b, draw(), () => {
+    state.panelShow = { ...PANEL_DEFAULT };
+    ls.set('panelShow', {});
+    renderDetails();
+  }, 'dropDown showMenu');
+  cmenu.onToggle = (k, el) => {
+    state.panelShow[k] = !state.panelShow[k];
+    ls.set('panelShow', state.panelShow);
+    el.setAttribute('aria-checked', String(state.panelShow[k]));
+    renderDetails();
+  };
+}
+$('#panelShow').addEventListener('click', openPanelShow);
 
 // ---------------- new chat ----------------
 // A new Claude Code session on a PC, in a folder you pick. It shows up in ChatLens
@@ -3151,8 +3289,10 @@ state.suggest = null; // { sid, key, text }
 function setReplyPlaceholder() {
   const sug = state.suggest && state.chat && state.suggest.sid === state.chat.session_id && !state.newChat ? state.suggest.text : '';
   // the desktop app's placeholders; while Claude works, what you send waits in the queue above the box
-  $('#reply').placeholder = state.newChat ? 'Describe a task or ask a question'
-    : sug && !coarse && !state.replyBusy ? `${sug}   ⇥ Tab` : 'Type / for commands';
+  $('#reply').placeholder = state.voiceOn ? 'Listening… pause to send'
+    : state.newChat ? 'Describe a task or ask a question'
+    : state.replyBusy ? 'Ctrl+Enter to queue'
+    : sug && !coarse ? `${sug}   ⇥ Tab` : 'Type / for commands';
   const chip = $('#replySuggest');
   chip.classList.toggle('hidden', !(sug && coarse && !state.replyBusy && !$('#reply').value));
   chip.textContent = sug ? `↳ ${sug}` : '';
@@ -3313,15 +3453,12 @@ function renderUsage(u) {
   u = state.usage;
   const ctx = !state.newChat && state.chat && !state.chat.subagent ? state.chat.context : null;
   if (!u && !ctx) { ring.classList.add('hidden'); pop.classList.add('hidden'); return; }
-  // The ring shows the 5-hour window; with no plan numbers, how full the context is.
-  const f = u?.five_hour?.utilization ?? 0, w = u?.seven_day?.utilization ?? 0;
+  // The little bar shows the 5-hour window (red from 90%); with no plan numbers, how full the context is.
+  const f = u?.five_hour?.utilization ?? 0;
   const fill = u ? f : ctx.used / ctx.window || 0;
-  const worst = u ? Math.max(f, w) : fill;
-  const arc = ring.querySelector('.fillArc'), len = 2 * Math.PI * 7.5;
-  arc.style.strokeDasharray = `${(Math.min(1, fill) * len).toFixed(2)} ${len.toFixed(2)}`;
+  ring.querySelector('i').style.width = `${Math.max(fill > 0 ? 12 : 0, Math.min(100, fill * 100)).toFixed(1)}%`;
   ring.classList.remove('hidden');
-  ring.classList.toggle('warn', worst >= 0.75 && worst < 0.9);
-  ring.classList.toggle('crit', worst >= 0.9 || u?.status === 'rejected');
+  ring.classList.toggle('crit', (u ? f : fill) >= 0.9 || u?.status === 'rejected');
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
   // Desktop rows: label, bar, "{percent}% used" and when it resets.
   const row = (label, x) => x ? `<div class="urow"><span>${esc(label)}</span><b>${pct(x.utilization)} used</b></div><div class="ubar"><i style="width:${Math.min(100, Math.round(x.utilization * 100))}%"></i></div><div class="ureset">${esc(resetText(x))}</div>` : '';

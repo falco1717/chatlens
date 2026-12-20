@@ -356,7 +356,7 @@ async function sendImage(res, sid, i, k) {
 
 // What the desktop app's side panel shows for a chat: environment, background
 // tasks, files it changed, connectors and pull requests.
-const INTERNAL_MCP = /^(ccd_|chats$|visualize$)/;
+const INTERNAL_MCP = /^(ccd_|chats$|visualize$|claude-artifacts$|claude-in-chrome$|mcp-registry$|scheduled-tasks$|terminal$|Claude_Browser$|Claude_Preview$|computer-use$|remote-devices$)/;
 function chatDetails(s, live) {
   const d = s.desktop || {};
   const results = new Map();
@@ -384,22 +384,41 @@ function chatDetails(s, live) {
       }
     });
   }
-  const conn = new Map((d.connectors || []).map((c) => [c.id, { name: c.name, used: false }]));
+  // Connectors: the chat's own MCP servers, the desktop app's connectors first; ones waiting for sign-in say so.
+  const mcp = s.mcp || { on: [], auth: [], failed: [] };
+  const conn = new Map((d.connectors || []).filter((c) => !INTERNAL_MCP.test(c.name)).map((c) => [c.id, { name: c.name, used: false, state: 'connected', remote: true }]));
+  const nice = (u) => { const n = String(u).replace(/^claude_ai_/, '').replace(/^plugin:(?:[^:]+:)?/, '').replace(/[_]+/g, ' '); return n.charAt(0).toUpperCase() + n.slice(1); };
+  const add = (u, state) => {
+    if (INTERNAL_MCP.test(u) || /^[0-9a-f]{8}-/.test(u) || /^claude\.ai /.test(u)) return;
+    const key = nice(u).toLowerCase();
+    const c = [...conn.values()].find((x) => x.name.toLowerCase() === key);
+    if (c) { if (state !== 'connected') c.state = state; return; }
+    conn.set(u, { name: nice(u), used: false, state, remote: false });
+  };
+  for (const u of mcp.on) add(u, 'connected');
+  for (const u of mcp.auth) add(u, 'auth');
+  for (const u of mcp.failed) add(u, 'failed');
   for (const u of used) {
-    const c = conn.get(u);
+    const c = conn.get(u) || [...conn.values()].find((x) => x.name.toLowerCase() === nice(u).toLowerCase());
     if (c) c.used = true;
-    else if (!/^[0-9a-f]{8}-/.test(u)) conn.set(u, { name: u.replace(/[_-]+/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()), used: true });
+    else if (!INTERNAL_MCP.test(u) && !/^[0-9a-f]{8}-/.test(u)) conn.set(u, { name: nice(u), used: true, state: 'connected', remote: false });
   }
+  const changed = chatChanges(s);
+  // Servers: background commands still running that look like a dev or preview server.
+  const servers = bg.filter((b) => b.kind === 'command' && b.status === 'running' && /\b(server|serve|dev|preview|vite|next|http\.server|uvicorn|flask|webpack|watch)\b/i.test(b.label));
   return {
     env: {
-      pc: pcNameOf(s.pc || 'default'), folder: d.folder || s.cwd, cwd: s.cwd,
+      pc: pcNameOf(s.pc || 'default'), folder: d.folder || s.cwd, cwd: s.cwd, name: d.envName || null,
+      dirs: (d.dirs || []).filter((x) => x && x.toLowerCase() !== String(d.folder || s.cwd || '').toLowerCase()),
       branch: s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : null, branches: d.branches || [],
       version: s.version || null, model: d.model || s.model || null, effort: d.effort || null, perm: d.perm || s.permissionMode || null,
       cost: s.costUSD ?? null, created: s.created, updated: s.updated, desktop: !!d.desktopId,
     },
     background: bg.reverse().slice(0, 40),
     outputs: [...files.values()].sort((a, b) => (b.ts || '').localeCompare(a.ts || '')).slice(0, 150),
-    connectors: [...conn.values()].sort((a, b) => (b.used - a.used) || a.name.localeCompare(b.name)),
+    connectors: [...conn.values()].sort((a, b) => (a.remote - b.remote) || (a.remote ? 0 : a.name.localeCompare(b.name))),
+    changes: { add: changed.add, del: changed.del, files: changed.files.length },
+    servers, goal: s.goal || null,
     prs: d.prs || [],
     subagents: (s.subagents || []).map((a) => ({ id: a.agentId, description: a.description, type: a.agentType, entries: a.messages.length, created: a.created })).reverse(),
   };
