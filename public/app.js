@@ -1531,8 +1531,13 @@ document.addEventListener('click', (e) => {
 });
 
 $('#reply').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarse) { e.preventDefault(); $('#replyBar').requestSubmit(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarse) { e.preventDefault(); sendFromKeys(); }
 });
+// From the keyboard an empty box sends nothing, and never stops Claude (the Stop button does that).
+function sendFromKeys() {
+  if (state.pending && !state.pending.done && !$('#reply').value.trim() && !readyFiles('reply').length && !state.quotes?.length) return;
+  $('#replyBar').requestSubmit();
+}
 $('#replyBar').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (typeof foldQuotes === 'function') foldQuotes(); // messages attached as context go first, quoted
@@ -1662,7 +1667,7 @@ function updateSendButton() {
   send.classList.toggle('stop', stop);
   send.innerHTML = `<svg><use href="#i-${stop ? 'stop' : 'send'}"/></svg>`;
   send.setAttribute('aria-label', stop ? 'Stop' : 'Send');
-  send.title = stop ? 'Stop (Esc)' : state.replyBusy ? 'Send now: Claude reads it at its next step (Enter). Ctrl+Enter queues it for later.' : '';
+  send.title = stop ? 'Stop (Esc)' : state.replyBusy ? (ls.get('enterNewline', false) ? 'Send now: Claude reads it at its next step (Ctrl+Enter). Ctrl+Alt+Shift+Enter queues it for later.' : 'Send now: Claude reads it at its next step (Enter). Ctrl+Enter queues it for later.') : '';
 }
 
 let pendingRaf = 0;
@@ -2526,7 +2531,7 @@ function questionCardHTML(list, attrs, extra = '') {
   }).join('');
   const n = list.length;
   const pager = n > 1 ? `<span class="qPager"><button type="button" class="iconBtn qPrev" data-act="prev" aria-label="Previous question"><svg><use href="#i-right"/></svg></button><span class="qPos">1 of ${n}</span><button type="button" class="iconBtn" data-act="next-page" aria-label="Next question"><svg><use href="#i-right"/></svg></button></span>` : '';
-  return `<div class="decCard open qCard${/data-pid=/.test(attrs) ? ' promptCard' : ''}" ${attrs} data-at="0">${qs}<div class="qFoot">${pager}<span class="fill"></span><button type="button" class="qBtn hidden" data-act="next" title="Ctrl+Enter">Next</button><button type="button" class="qBtn qSkip" data-act="skip">Skip</button></div>${extra}</div>`;
+  return `<div class="decCard open qCard${/data-pid=/.test(attrs) ? ' promptCard' : ''}" ${attrs} data-at="0">${qs}<div class="qFoot">${pager}<span class="fill"></span><button type="button" class="qBtn hidden" data-act="next" title="${esc(cardKey('allowOnce'))}">Next</button><button type="button" class="qBtn qSkip" data-act="skip">Skip</button></div>${extra}</div>`;
 }
 function questionAnswer(qEl) {
   if (!qEl) return null;
@@ -2673,6 +2678,9 @@ function promptDetail(q) {
 }
 const kbds = (...keys) => `<span class="kbds">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span>`;
 const menuItem = (act, label, keys = '', desc = '') => `<button type="button" role="menuitem" data-act="${act}"><span class="miText"><span>${label}</span>${desc ? `<span class="desc">${desc}</span>` : ''}</span>${keys}</button>`;
+// A card's key as set in Settings → Keyboard shortcuts (the first one), as text and as key caps.
+const cardKey = (id) => cardKeys(id)[0] || '';
+const cardKbds = (id) => { const k = cardKey(id); return k ? kbds(...k.split('+').map((x) => (x === 'Enter' ? '⏎' : esc(x)))) : ''; };
 // The white primary button with its key hints, and ▾ for the other choices.
 function splitHTML(main, items, aria) {
   return `<span class="split"><button type="button" class="white" data-act="${main.act}" title="${esc(main.title)}">${main.label}${main.keys}</button><button type="button" class="white caret" data-act="menu" aria-label="${aria}" aria-haspopup="menu"><svg><use href="#i-down"/></svg></button><span class="promptMenu hidden" role="menu">${items}</span></span>`;
@@ -2704,17 +2712,17 @@ function promptCardHTML(q, waiting) {
       <div class="pcBody">
         <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Plan feedback" placeholder="What should change?"></textarea>
           <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="white" data-act="revise" disabled title="Say what should change.">Revise</button></div></div>
-        <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise...</button>${splitHTML({ act: 'accept-auto', label: 'Accept and use auto mode', keys: kbds('Ctrl', '⏎'), title: 'Ctrl+Enter' }, menuItem('accept', 'Accept and allow edits') + menuItem('accept-default', 'Accept') + menuItem('accept-bypass', 'Accept and bypass permissions'), 'More accept options')}</div>${more}</div></div>`;
+        <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="${esc(cardKey('deny'))}">Revise...</button>${splitHTML({ act: 'accept-auto', label: 'Accept and use auto mode', keys: cardKbds('allowOnce'), title: cardKey('allowOnce') }, menuItem('accept', 'Accept and allow edits') + menuItem('accept-default', 'Accept') + menuItem('accept-bypass', 'Accept and bypass permissions'), 'More accept options')}</div>${more}</div></div>`;
   }
   const sugs = !!q.suggestions?.length;
   const lede = q.input?.description && typeof q.input.command === 'string' ? `<p class="pcWhy">${esc(q.input.description)}</p>` : '';
-  const primary = sugs ? { act: 'always', label: 'Always allow', keys: kbds('Ctrl', 'Shift', '⏎'), title: `${alwaysTip(q.suggestions)} (Ctrl+Shift+Enter)` } : { act: 'allow', label: 'Allow once', keys: kbds('Ctrl', '⏎'), title: 'Ctrl+Enter' };
-  const items = (sugs ? menuItem('allow', 'Allow once', kbds('Ctrl', '⏎')) : '') + menuItem('allow-auto', 'Allow and switch to Auto', '', 'Auto reviews the rest of this session.');
+  const primary = sugs ? { act: 'always', label: 'Always allow', keys: cardKbds('alwaysAllow'), title: alwaysTip(q.suggestions) + (cardKey('alwaysAllow') ? ` (${cardKey('alwaysAllow')})` : '') } : { act: 'allow', label: 'Allow once', keys: cardKbds('allowOnce'), title: cardKey('allowOnce') };
+  const items = (sugs ? menuItem('allow', 'Allow once', cardKbds('allowOnce')) : '') + menuItem('allow-auto', 'Allow and switch to Auto', '', 'Auto reviews the rest of this session.');
   return needPillHTML() + `<div class="decCard open promptCard permCard" ${head}><div class="pcHead">${promptTitle(q)}</div>
     <div class="pcBody">${lede}${alwaysWhyHTML(q.suggestions)}${promptDetail(q)}
       <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Note for Claude" placeholder="Tell Claude what to do instead"></textarea>
         <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="white" data-act="deny-note" disabled title="Write a note first.">Deny and send</button></div></div>
-      <div class="promptFoot main"><button type="button" data-act="note">Add note</button><button type="button" data-act="deny" title="Esc">Deny</button>${splitHTML(primary, items, 'More allow options')}</div>${more}</div></div>`;
+      <div class="promptFoot main"><button type="button" data-act="note">Add note</button><button type="button" data-act="deny" title="${esc(cardKey('deny'))}">Deny</button>${splitHTML(primary, items, 'More allow options')}</div>${more}</div></div>`;
 }
 // What "Always allow" saves, in the desktop app's words.
 const ALWAYS_WHERE = { session: 'Applies to this session only', projectSettings: 'Saves to project settings', localSettings: 'Saves to local project settings', userSettings: 'Saves to user settings (all projects)' };
@@ -2829,20 +2837,22 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('keydown', (ev) => {
   const card = document.querySelector('#promptDock .promptCard, #planDock .promptCard');
   if (!card || card.classList.contains('sending') || ev.isComposing) return;
-  if (!(ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)))) return;
+  // the keys come from Settings → Keyboard shortcuts (rebindable)
+  const k = comboOf(ev), ok = cardKeys('allowOnce').includes(k), always = cardKeys('alwaysAllow').includes(k), deny = cardKeys('deny').includes(k);
+  const menu = card.querySelector('.promptMenu:not(.hidden)');
+  if (!ok && !always && !deny && !(menu && ev.key === 'Escape')) return;
   const a = document.activeElement, inCard = card.contains(a);
   const inReply = a === $('#reply');
-  if (inReply && (ev.key === 'Escape' ? $('#slashMenu') || $('#mentionMenu') : a.value.trim())) return;
+  if (inReply && (deny ? $('#slashMenu') || $('#mentionMenu') : a.value.trim())) return;
   if (!inCard && !inReply && a && a !== document.body && a.matches('input, textarea, select, [contenteditable]')) return;
-  if (document.querySelector('.ctxMenu, #msgMenu') || !$('#settings').classList.contains('hidden')) return;
-  const menu = card.querySelector('.promptMenu:not(.hidden)');
+  if (document.querySelector('.ctxMenu, #msgMenu, .kbBack') || !$('#settings').classList.contains('hidden')) return;
   if (menu && ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); return menu.classList.add('hidden'); }
   const noteOpen = !!card.querySelector('.promptNote:not(.hidden)');
   const kind = card.dataset.kind;
   let act = null;
-  if (ev.key === 'Enter') {
+  if (ok || always) {
     if (noteOpen) act = () => promptAct(card, kind === 'plan' ? 'revise' : 'deny-note');
-    else if (kind === 'permission') act = () => { if (!ev.shiftKey) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); };
+    else if (kind === 'permission') act = () => { if (ok) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); };
     else if (kind === 'plan') act = () => promptAct(card, 'accept-auto');
     else act = () => { const next = card.querySelector('[data-act="next"]'); if (!next.classList.contains('hidden') && !next.disabled) questionNext(card); };
   } else if (noteOpen) act = () => openNote(card, false);
@@ -3456,7 +3466,7 @@ function setReplyPlaceholder() {
   // the desktop app's placeholders; while Claude works, what you send waits in the queue above the box
   $('#reply').placeholder = state.voiceOn ? 'Listening… pause to send'
     : state.newChat ? 'Describe a task or ask a question'
-    : state.replyBusy ? 'Ctrl+Enter to queue'
+    : state.replyBusy ? (ls.get('enterNewline', false) ? 'Ctrl+Alt+Shift+Enter to queue' : 'Ctrl+Enter to queue')
     : sug && !coarse ? `${sug}   ⇥ Tab` : 'Type / for commands';
   const chip = $('#replySuggest');
   chip.classList.toggle('hidden', !(sug && coarse && !state.replyBusy && !$('#reply').value));
