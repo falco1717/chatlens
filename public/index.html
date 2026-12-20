@@ -356,6 +356,7 @@
               <button type="button" class="setRow setLink" id="setOpenKeys"><span><b>Keyboard shortcuts</b><small>Rebind keys, or send with Ctrl+Enter.</small></span><svg><use href="#i-right"/></svg></button>
               <h4>Claude desktop app</h4>
               <label class="setRow"><span><b>Add chats started here to the desktop app</b><small>After a new chat's first reply, the desktop app imports it into its sidebar and opens on it.</small></span><input type="checkbox" class="tgl" id="addToDesktop"></label>
+              <label class="setRow"><span><b>Send as me</b><small>For chats open in the desktop app: your message counts as your own, so approvals work, and the desktop window shows it after it reloads. Off: relayed into that window live, but it can't approve anything. Also in the message box's + menu.</small></span><input type="checkbox" class="tgl" id="setAsMe"></label>
               <label class="setRow"><span><b>Restart the desktop app after "Send as me"</b><small>The desktop app keeps each open chat in memory, so messages you "Send as me" from here only show in its window after it reloads. It waits until no chat there is busy; a restart stops background commands still running in other chats, and a half-typed message there is lost.</small></span><input type="checkbox" class="tgl" id="autoRefreshDesktop"></label>
               <div class="setRow"><span><b>Restart the desktop app now</b><small id="refreshDesktopStatus"></small></span><button type="button" id="refreshDesktopNow" class="setBtn">Restart</button></div>
             </section>
