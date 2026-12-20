@@ -419,37 +419,74 @@ function rollupKind(name) {
   if (/^mcp__(Claude_Browser|Claude_Preview|playwright)\w*__|__preview_\w+$/.test(name)) return 'browser';
   if (/__(code_execution|repl|run_code)$/.test(name)) return 'code';
   // Drawn on their own (cards, chapter headings), not counted here.
-  if (/^(AskUserQuestion|ExitPlanMode|EnterPlanMode)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
+  if (name === 'EnterPlanMode') return 'planstart';
+  if (/^(AskUserQuestion|ExitPlanMode)$/.test(name) || /^mcp__ccd_(turn|session)__/.test(name)) return 'skip';
   return 'other';
 }
-const STOPPED = { cmd: 'Stopped running the command', read: 'Stopped reading file' };
+ROLLUP.planstart = ['Started planning'];
+// The desktop app's "<verb>  <target>" for one call: the verb dim, the target (a file, a command) bright.
+function verbTarget([name, label = '', , desc = '']) {
+  const file = baseName(label);
+  if (name === 'Write') return ['Writing', file];
+  if (/^(Edit|MultiEdit|NotebookEdit)$/.test(name)) return ['Editing', file];
+  if (/^(Read|NotebookRead)$/.test(name)) return ['Reading', file];
+  if (/^(Bash|PowerShell)$/.test(name)) return desc ? [desc, ''] : ['Running', label]; // its description says it all
+  if (name === 'WebFetch') { let h = label; try { h = new URL(label).hostname; } catch { /* not a URL */ } return ['Fetching', h]; }
+  if (/^(Glob|Grep)$/.test(name)) return ['Searching for', label];
+  if (name === 'WebSearch') return ['Searching the web for', label];
+  if (/^(Agent|Task)$/.test(name) && desc) return ['Running agent', desc];
+  if (name === 'Skill' && desc) return ['Running skill', desc];
+  return [runningLabel([name, label, 0, desc]), ''];
+}
+const verbTargetHTML = (vt, tail = '') => `<span class="alVerb">${esc(vt[0])}</span>${vt[1] ? `<span class="alMeta">${esc(vt[1])}</span>` : ''}${tail ? `<span class="alVerb">${esc(tail)}</span>` : ''}`;
+// A stretch's phrases read as one sentence: "Created plan.md, loaded tools, started planning".
+const lowerFirst = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
 // calls: [name, label, push, description][]; resultEls: the tool-result elements of the stretch.
-function activityLabel(calls, resultEls = []) {
-  const n = new Map(), others = new Map();
-  for (const [name] of calls) {
+// Returns { text, html } (html adds the stopped call's bright target and the lines added, +N).
+function activityLabel(calls, resultEls = [], stats = []) {
+  const n = new Map(), others = new Map(), files = new Map();
+  for (const c of calls) {
+    const [name, label] = c;
     const k = rollupKind(name);
     if (k === 'skip') continue;
     if (k === 'other') others.set(name, (others.get(name) || 0) + 1);
     else n.set(k, (n.get(k) || 0) + 1);
+    if (k === 'create' || k === 'edit') files.set(k, [...(files.get(k) || []), baseName(label)]);
   }
-  const phrases = [...n].map(([k, c]) => (c === 1 || !ROLLUP[k][1] ? ROLLUP[k][0] : ROLLUP[k][1].replace('{n}', c)));
+  // One file made (or edited) is named, as in the app: "Created plan.md".
+  const phrase = (k, c) => {
+    const fs = files.get(k);
+    if (fs && new Set(fs).size === 1 && fs[0]) return `${k === 'create' ? 'Created' : 'Edited'} ${fs[0]}`;
+    return c === 1 || !ROLLUP[k][1] ? ROLLUP[k][0] : ROLLUP[k][1].replace('{n}', c);
+  };
+  // In the app's order (files first, then the rest), not the order Claude did them.
+  const order = Object.keys(ROLLUP);
+  const phrases = [...n].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([k, c]) => phrase(k, c));
   const otherCount = [...others.values()].reduce((a, b) => a + b, 0);
-  let more = [...n.values()].slice(3).reduce((a, b) => a + b, 0) + otherCount;
-  let s = phrases.slice(0, 3).join(', ');
+  let more = [...n].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).slice(3).reduce((a, [, c]) => a + c, 0) + otherCount;
+  let s = phrases.slice(0, 3).map((p, i) => (i ? lowerFirst(p) : p)).join(', ');
   if (!s && otherCount) { s = others.size === 1 ? `Used ${toolName([...others.keys()][0])}` : `Used ${otherCount} tools`; more = 0; }
   if (more) s += `${s ? ' and ' : ''}${more} more action${more === 1 ? '' : 's'}`;
   const why = (el) => (el.querySelector('pre')?.textContent || '').trim();
   // Denied (Deny, Deny with a note, a rule, a hook, Read only, no answer in time) counts as blocked, not failed.
   const isBlocked = (el) => /^(Permission to use .* (has been|was) denied|The user doesn't want to proceed|User rejected |Not allowed: |Nobody answered this in ChatLens|.*blocked by (a )?hook)/i.test(why(el));
-  const isStop = (el) => /^\[(Request interrupted by user|Tool call interrupted)/.test(why(el)); // stopped: neither
+  const isStop = (el) => /^(\[Request interrupted by user|\[Tool call interrupted|Tool permission request aborted)/.test(why(el)); // stopped: neither
   const blocked = resultEls.filter(isBlocked).length;
   const failed = resultEls.filter((el) => el.querySelector('details.err') && !isBlocked(el) && !isStop(el)).length;
   const outcomes = [failed > 0 && `${failed} failed`, blocked && `${blocked} blocked`].filter(Boolean).join(', ');
-  // One call that was stopped: the app's interrupted label.
-  const one = calls.length === 1 && resultEls.length === 1 && isStop(resultEls[0]) && STOPPED[rollupKind(calls[0][0])];
-  if (one) return one;
-  if (!s) return outcomes; // nothing worth a line (a chapter mark, say)
-  return outcomes ? `${s}, ${outcomes}` : s;
+  // One call that was stopped: "Writing  test-file.txt  Stopped".
+  const real = calls.filter((c) => rollupKind(c[0]) !== 'skip');
+  if (real.length && new Set(real.map((c) => c[0] + '|' + c[1])).size === 1 && resultEls.length && resultEls.every(isStop)) {
+    const vt = verbTarget(real[0]);
+    return { text: [...vt, 'Stopped'].filter(Boolean).join(' '), html: verbTargetHTML(vt, 'Stopped') };
+  }
+  // Nothing worth a line: a chapter mark, or only a question / plan card's call (its own line says how it went).
+  if ((!s && !outcomes) || !real.length) return null;
+  const text = !s ? outcomes : outcomes ? `${s}, ${outcomes}` : s;
+  // Lines the stretch's edits added (and took out), green and red, like the app's "+13".
+  const add = stats.reduce((a, x) => a + (x.add || 0), 0), del = stats.reduce((a, x) => a + (x.del || 0), 0);
+  const nums = (add ? `<span class="alAdd">+${add}</span>` : '') + (del ? `<span class="alDel">−${del}</span>` : '');
+  return { text, html: `<span>${esc(text)}</span>${nums}` };
 }
 // Fold each stretch of tool calls and results into one summary line.
 function regroup() {
@@ -467,12 +504,13 @@ function regroup() {
       const results = shown.filter((el) => el.classList.contains('tool'));
       const key = shown[0].id;
       const open = expandAll || state.openActs?.has(key);
-      const label = runLabel(shown, calls, results);
+      const stats = shown.flatMap((el) => (el.dataset.stats ? JSON.parse(el.dataset.stats).map((x) => ({ ...x, sid: el.dataset.sid || '' })) : [])).filter((x) => !editResult(x)?.isError);
+      const label = runLabel(shown, calls, results, stats);
       if (label) {
         const b = document.createElement('button');
         b.className = 'actSum' + (open ? ' open' : '') + (label.live ? ' live' : '');
         b.dataset.key = key;
-        b.innerHTML = `<span>${esc(label.text)}</span><svg><use href="#i-down"/></svg>`;
+        b.innerHTML = `${label.html || `<span>${esc(label.text)}</span>`}<svg><use href="#i-down"/></svg>`;
         t.insertBefore(b, shown[0]);
       }
       for (const el of shown) el.classList.toggle('folded', label ? !open : !expandAll);
@@ -933,7 +971,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
   if (e.role === 'assistant') {
     if (e.error) return turnErrorHTML(e);
     if (isNoResponse(e)) return '<div class="statusRow stopRow">You stopped Claude’s response</div>'; // Claude Code's stand-in reply after a stop
-    const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + sessionCardsHTML(e, sid);
+    const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + planLinesHTML(e) + sessionCardsHTML(e, sid);
     return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
   if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
@@ -1306,19 +1344,31 @@ $('#toc').addEventListener('dblclick', (ev) => {
   $('#toc').classList.add('open');
   editChapterTitle(b, b.dataset.ch);
 });
-// A row's menu: Rename, then Hide (Claude's chapters) or Delete (yours).
+// The message of yours nearest the top of the view (pinned from the chapter list's menu).
+function messageInView() {
+  const top = $('#transcript').getBoundingClientRect().top;
+  const els = [...$('#transcript').querySelectorAll(':scope > .entry.user:not(.meta):not(.hidden)')].filter((el) => /^e\d+$/.test(el.id));
+  const el = els.find((x) => x.getBoundingClientRect().bottom > top + 8) || els.at(-1);
+  const e = el && state.chat?.entries[Number(el.id.slice(1))];
+  return e?.uuid ? e : null;
+}
+// A row's menu: Rename, then Hide (Claude's chapters) or Delete (yours); and pin the message in view.
 $('#toc').addEventListener('contextmenu', (ev) => {
   const b = ev.target.closest('.tocList button[data-ch]');
-  if (!b || b.dataset.ch === 'session-start') return;
-  const c = chapterById(b.dataset.ch);
-  if (!c) return;
+  if (!b) return;
+  const start = b.dataset.ch === 'session-start';
+  const c = start ? null : chapterById(b.dataset.ch);
+  if (!start && !c) return;
   ev.preventDefault();
   closeMsgMenu();
   $('#toc').classList.add('open');
   const m = document.createElement('div');
   m.id = 'msgMenu'; m.className = 'ctxMenu'; m.setAttribute('role', 'menu');
-  m.innerHTML = `<button type="button" role="menuitem" data-act="rename"><span>Rename</span></button><hr>` +
-    (c.user ? '<button type="button" role="menuitem" data-act="hide" class="danger"><span>Delete</span></button>' : '<button type="button" role="menuitem" data-act="hide"><span>Hide</span></button>');
+  const inView = messageInView(), pinned = inView && chEdits().pins.some((p) => p.uuid === inView.uuid);
+  const pinItem = inView && !state.chat.subagent ? `<button type="button" role="menuitem" data-act="pin"><span>${pinned ? 'Unpin the message in view' : 'Pin the message in view as a chapter'}</span></button>` : '';
+  m.innerHTML = start ? pinItem : `<button type="button" role="menuitem" data-act="rename"><span>Rename</span></button><hr>` +
+    (c.user ? '<button type="button" role="menuitem" data-act="hide" class="danger"><span>Delete</span></button>' : '<button type="button" role="menuitem" data-act="hide"><span>Hide</span></button>') + (pinItem ? '<hr>' + pinItem : '');
+  if (!m.innerHTML) return;
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
   m.style.left = `${Math.max(6, Math.min(ev.clientX, innerWidth - r.width - 6))}px`;
@@ -1328,7 +1378,8 @@ $('#toc').addEventListener('contextmenu', (ev) => {
     if (!a) return;
     ce.stopPropagation();
     closeMsgMenu();
-    if (a.dataset.act === 'rename') { $('#toc').classList.add('open'); editChapterTitle(b, c.id); }
+    if (a.dataset.act === 'pin') { $('#toc').classList.remove('open'); pinChapter(inView, !pinned); }
+    else if (a.dataset.act === 'rename') { $('#toc').classList.add('open'); editChapterTitle(b, c.id); }
     else { $('#toc').classList.remove('open'); hideChapter(c.id); }
   };
 });
@@ -1466,6 +1517,7 @@ $('#reply').addEventListener('keydown', (e) => {
 });
 $('#replyBar').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (typeof foldQuotes === 'function') foldQuotes(); // messages attached as context go first, quoted
   const text = $('#reply').value.trim();
   if (state.chat && !state.newChat && !state.editing && localCommand(text)) return;
   if (state.pending && !state.pending.done) {
@@ -2290,28 +2342,18 @@ function decisionHTML(e, t, where = 'inline') {
     }
     const open = !res && !userSince && canAct;
     if (open !== (where === 'dock')) return '';
-    const qs = (q.questions || []).map((qq, qi) => {
-      const chosen = answers?.[qq.question];
-      // A multi-select answer is the picks joined with ", ": each one is highlighted.
-      const labels = (qq.options || []).map((o) => o.label);
-      const picks = chosen == null ? [] : qq.multiSelect ? String(chosen).split(/,\s*/) : [String(chosen)];
-      const isPick = (l) => picks.includes(l) || (qq.multiSelect && String(chosen) === l);
-      const opts = (qq.options || []).map((o) => `
-        <button type="button" class="decOpt ${isPick(o.label) ? 'chosen' : ''}" ${open ? '' : 'disabled'} data-q="${qi}" data-label="${esc(o.label)}">
-          <span class="lbl">${esc(o.label)}</span>${o.description && o.description.trim() !== o.label.trim() ? `<span class="desc">${esc(o.description)}</span>` : ''}</button>`).join('');
-      const other = open ? `<input type="text" class="decOther" data-q="${qi}" placeholder="Other answer…">` : '';
-      const extra = qq.multiSelect ? picks.filter((x) => x && !labels.includes(x)).join(', ') : chosen && !labels.includes(chosen) ? chosen : '';
-      const picked = extra && !labels.includes(String(chosen)) ? `<div class="decAnswered">Answered: ${esc(extra)}</div>` : '';
-      return `<div class="decQ" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}">
-        <div class="decHead">${qq.header ? `<span class="decTag">${esc(qq.header)}</span>` : ''}${esc(qq.question)}</div>
-        <div class="decOpts">${opts}</div>${other}${picked}</div>`;
-    }).join('');
-    const single = (q.questions || []).length === 1 && !q.questions[0].multiSelect;
-    const status = res ? 'Answered' : (userSince || decided.has(t.id) ? 'Answered' : 'Waiting for your answer');
-    return `<div class="decCard ${open ? 'open' : ''}" data-dec-entry="${e.i}" data-dec-tool="${esc(t.id)}" data-kind="ask">
-      <div class="decTitle">Claude asked · <span class="muted">${status}</span></div>${qs}
-      ${open && !single ? '<button type="button" class="primary decSend">Send answers</button>' : ''}
-      ${open ? '<div class="decNote">Sent as you, so it counts as your decision.</div>' : ''}</div>`;
+    // Waiting here: the desktop-style card (your answer is sent as your next message).
+    if (open) return needPillHTML() + questionCardHTML(q.questions || [], `data-dec-entry="${e.i}" data-dec-tool="${esc(t.id)}" data-kind="ask"`);
+    // Settled: one line, "Asked 2 questions  Replied in chat ›", that opens to the answers.
+    const vals = Object.values(answers || {}).map(String);
+    const all = (re) => vals.length && vals.every((v) => re.test(v));
+    let outcome = '';
+    if (!res && !userSince && !decided.has(t.id)) outcome = 'Waiting for your answer';
+    else if (res && /^(Nobody answered this in ChatLens|The user doesn't want to proceed)/.test(res.text || '')) outcome = 'Not answered';
+    else if (all(/^\[User dismissed/)) outcome = 'Not answered';
+    else if (all(/^\[No preference\]$/)) outcome = 'Skipped';
+    else if (!res || all(/^\[User did not answer/)) outcome = 'Replied in chat';
+    return askedLineHTML(q.questions || [], answers, outcome);
   }
   if (t.name === 'mcp__ccd_turn__wrap_up') {
     const acts = q.actions || [];
@@ -2401,51 +2443,181 @@ function sendDecision(card, text) {
 }
 
 $('#transcript').addEventListener('click', (ev) => {
-  const card = ev.target.closest('.decCard.open:not(.promptCard)');
+  const card = ev.target.closest('.decCard.open:not(.promptCard):not(.qCard)');
   if (!card) return;
   const act = ev.target.closest('.decAct');
   if (act) return sendDecision(card, act.dataset.text);
-  const opt = ev.target.closest('.decOpt');
-  if (opt) {
-    const qEl = opt.closest('.decQ');
-    if (qEl.dataset.multi !== '1') qEl.querySelectorAll('.decOpt').forEach((b) => { if (b !== opt) b.classList.remove('chosen'); });
-    opt.classList.toggle('chosen');
-    // One single-choice question: answer right away.
-    if (card.querySelectorAll('.decQ').length === 1 && qEl.dataset.multi !== '1') submitAnswers(card);
-    return;
-  }
-  if (ev.target.closest('.decSend')) submitAnswers(card);
-});
-$('#transcript').addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && ev.target.matches('.decOther') && !ev.target.closest('.promptCard')) { ev.preventDefault(); submitAnswers(ev.target.closest('.decCard')); }
 });
 
-function submitAnswers(card) {
-  const e = state.chat.entries[Number(card.dataset.decEntry)];
-  const t = e.tools.find((x) => x.id === card.dataset.decTool);
-  const qs = t.q.questions || [];
-  const lines = [];
-  qs.forEach((qq, qi) => {
-    const qEl = card.querySelector(`.decQ[data-q="${qi}"]`);
-    const picks = [...qEl.querySelectorAll('.decOpt.chosen')].map((b) => b.dataset.label);
-    const other = qEl.querySelector('.decOther')?.value.trim();
-    if (other) picks.push(other);
-    if (picks.length) lines.push({ q: qq.question, a: picks.join(', ') });
-  });
-  if (!lines.length) return;
-  const text = qs.length === 1
-    ? `My answer to your question "${lines[0].q}": ${lines[0].a}`
-    : 'My answers to your questions:\n' + lines.map((l) => `- ${l.q} → ${l.a}`).join('\n');
+// ---------------- the lines a settled question or plan leaves in the transcript ----------------
+// "Needs your input" above a card that waits for you, as in the app.
+const needPillHTML = () => '<div class="needPill" role="status"><i aria-hidden="true"></i><span>Needs your input</span></div>';
+// A plan's title: its first heading (or first line).
+function planTitle(plan) {
+  const line = String(plan || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+  return line.replace(/^#+\s*/, '').replace(/\*\*|__/g, '').slice(0, 140);
+}
+function planInputText(t) {
+  if (t.input && typeof t.input === 'object') return String(t.input.plan || '');
+  const m = /"plan"\s*:\s*"((?:[^"\\]|\\.){0,400})/.exec(t.input || '');
+  if (!m) return '';
+  try { return JSON.parse('"' + m[1].replace(/\\$/, '') + '"'); } catch { return m[1]; }
+}
+// "Proposed plan “Plan: write a test file” ›": opens the plan in the Plan pane.
+function planLinesHTML(e) {
+  return (e.tools || []).filter((t) => t.name === 'ExitPlanMode').map((t) => {
+    const title = planTitle(planInputText(t));
+    return `<button type="button" class="statusRow planLine" data-plan-line><span class="alVerb">${title ? 'Proposed plan' : 'Finished planning'}</span>${title ? `<span class="alVerb">“${esc(title)}”</span>` : ''}<svg><use href="#i-down"/></svg></button>`;
+  }).join('');
+}
+document.addEventListener('click', (ev) => { if (ev.target.closest('[data-plan-line]')) openPane('plan'); });
+// "Asked 2 questions  Replied in chat ›": opens to the questions and your answers.
+function askedLineHTML(list, answers, outcome) {
+  const header = list.length === 1 ? String(list[0].header || '').trim() : '';
+  const head = list.length > 1 ? `Asked ${list.length} questions` : header ? `Asked “${header}”` : 'Asked a question';
+  const body = list.map((qq) => {
+    const a = answers?.[qq.question];
+    const shown = a == null || /^\[(User did not answer|User dismissed)/.test(a) ? '' : a === '[No preference]' ? 'Skipped' : String(a).split(', ').map((x) => x.replace(REC_TAIL, '')).join(', ');
+    return `<div class="alQ"><div>${esc(qq.question)}</div>${shown ? `<div class="alA">${esc(shown)}</div>` : ''}</div>`;
+  }).join('');
+  return `<details class="statusRow askedRow"><summary><span class="alVerb">${esc(head)}</span>${outcome ? `<span class="alVerb">${esc(outcome)}</span>` : ''}<svg><use href="#i-down"/></svg></summary><div class="alBody">${body}</div></details>`;
+}
+
+// ---------------- Claude's questions (AskUserQuestion), one at a time like the desktop card ----------------
+// Each option is a row: a letter badge, its label (with "Recommended" when Claude marks it), and its
+// description. Picking one answers that question and moves on; the last row, "Something else", opens a
+// text field in place. Multi-select questions keep a Next / Submit button.
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const REC_TAIL = /\s*[([]\s*recommended\s*[)\]]\s*$/i, REC_HEAD = /^\s*[([]?\s*recommended\s*[)\]]?\s*[.:,;—–-]?\s*/i;
+function optionParts(o) {
+  let label = String(o?.label ?? '').trim(), desc = String(o?.description ?? '').trim(), rec = false;
+  if (REC_TAIL.test(label)) { label = label.replace(REC_TAIL, ''); rec = true; }
+  if (REC_TAIL.test(desc)) { desc = desc.replace(REC_TAIL, ''); rec = true; } else if (/^\s*[([]?\s*recommended\b/i.test(desc)) { desc = desc.replace(REC_HEAD, ''); rec = true; }
+  return { label, desc: desc === label ? '' : desc, rec };
+}
+function questionCardHTML(list, attrs, extra = '') {
+  const check = '<svg class="qCheck" aria-hidden="true"><use href="#i-check"/></svg>';
+  const qs = list.map((qq, qi) => {
+    const opts = qq.options || [];
+    const rows = opts.map((o, k) => {
+      const p = optionParts(o);
+      return `<button type="button" class="qRow" data-label="${esc(o.label)}"><span class="qBadge">${LETTERS[k] || ''}</span><span class="qText"><span class="lbl">${esc(p.label)}${p.rec ? '<span class="qRec">Recommended</span>' : ''}</span>${p.desc ? `<span class="desc">${esc(p.desc)}</span>` : ''}</span>${check}</button>`;
+    }).join('');
+    const other = `<div class="qRow qOther" role="button" tabindex="0"><span class="qBadge">${LETTERS[opts.length] || ''}</span><span class="qText"><span class="lbl">Something else</span><textarea class="qOtherText hidden" rows="1" aria-label="Your answer" placeholder="Type your answer, then press Enter"></textarea></span>${check}</div>`;
+    return `<div class="decQ${qi ? ' hidden' : ''}" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}" data-text="${esc(qq.question)}"><div class="qHead">${esc(qq.question)}</div><div class="qOpts" role="group" aria-label="${esc(qq.question)}">${rows}${other}</div></div>`;
+  }).join('');
+  const n = list.length;
+  const pager = n > 1 ? `<span class="qPager"><button type="button" class="iconBtn qPrev" data-act="prev" aria-label="Previous question"><svg><use href="#i-right"/></svg></button><span class="qPos">1 of ${n}</span><button type="button" class="iconBtn" data-act="next-page" aria-label="Next question"><svg><use href="#i-right"/></svg></button></span>` : '';
+  return `<div class="decCard open qCard${/data-pid=/.test(attrs) ? ' promptCard' : ''}" ${attrs} data-at="0">${qs}<div class="qFoot">${pager}<span class="fill"></span><button type="button" class="qBtn hidden" data-act="next" title="Ctrl+Enter">Next</button><button type="button" class="qBtn qSkip" data-act="skip">Skip</button></div>${extra}</div>`;
+}
+function questionAnswer(qEl) {
+  if (!qEl) return null;
+  if (qEl.dataset.skipped === '1') return '[No preference]';
+  const picks = [...qEl.querySelectorAll('.qRow.chosen:not(.qOther)')].map((r) => r.dataset.label);
+  const typed = qEl.querySelector('.qOther.chosen .qOtherText')?.value.trim();
+  if (typed) picks.push(typed);
+  if (!picks.length) return null;
+  return qEl.dataset.multi === '1' ? picks : picks[0];
+}
+function showQuestion(card, at) {
+  const qs = card.querySelectorAll('.decQ');
+  at = Math.max(0, Math.min(qs.length - 1, at));
+  card.dataset.at = at;
+  qs.forEach((q, k) => q.classList.toggle('hidden', k !== at));
+  const pos = card.querySelector('.qPos'); if (pos) pos.textContent = `${at + 1} of ${qs.length}`;
+  syncQuestionFoot(card);
+  keepCardInView();
+}
+function syncQuestionFoot(card) {
+  const qs = card.querySelectorAll('.decQ'), at = Number(card.dataset.at || 0), cur = qs[at];
+  const next = card.querySelector('[data-act="next"]');
+  // A pick answers at once; several picks, or a typed answer, wait for Next / Submit.
+  next.classList.toggle('hidden', !(cur?.dataset.multi === '1' || cur?.querySelector('.qOther.chosen')));
+  next.textContent = [...qs].some((q, k) => k !== at && questionAnswer(q) == null) ? 'Next' : 'Submit';
+  next.disabled = questionAnswer(cur) == null || card.classList.contains('sending');
+  const prev = card.querySelector('[data-act="prev"]'), fwd = card.querySelector('[data-act="next-page"]');
+  if (prev) prev.disabled = at === 0;
+  if (fwd) fwd.disabled = at === qs.length - 1;
+}
+// The current question is answered: go to the next one still open, or send them all.
+function questionNext(card) {
+  const qs = [...card.querySelectorAll('.decQ')], at = Number(card.dataset.at || 0);
+  if (questionAnswer(qs[at]) == null) return;
+  const later = qs.findIndex((q, k) => k > at && questionAnswer(q) == null);
+  const any = qs.findIndex((q) => questionAnswer(q) == null);
+  if (later >= 0 || any >= 0) return showQuestion(card, later >= 0 ? later : any);
+  finishQuestions(card);
+}
+function finishQuestions(card) {
+  const answers = {};
+  for (const qEl of card.querySelectorAll('.decQ')) answers[qEl.dataset.text] = questionAnswer(qEl);
+  if (card.classList.contains('promptCard')) return answerPrompt(card, { answers });
+  // A question the desktop app is holding: the answer goes as your next message.
+  const lines = Object.entries(answers).map(([q, a]) => ({ q, a: a === '[No preference]' ? 'No preference' : [].concat(a).join(', ') }));
+  const text = lines.length === 1 ? `My answer to your question "${lines[0].q}": ${lines[0].a}` : 'My answers to your questions:\n' + lines.map((l) => `- ${l.q} → ${l.a}`).join('\n');
+  card.classList.add('sending');
   sendDecision(card, text);
 }
+function questionPick(card, row) {
+  const qEl = row.closest('.decQ'), multi = qEl.dataset.multi === '1';
+  delete qEl.dataset.skipped;
+  const other = qEl.querySelector('.qOther'), ta = other.querySelector('.qOtherText');
+  if (row === other) {
+    if (!multi) qEl.querySelectorAll('.qRow.chosen').forEach((r) => r.classList.remove('chosen'));
+    other.classList.add('chosen', 'editing');
+    ta.classList.remove('hidden');
+    ta.focus();
+    return syncQuestionFoot(card);
+  }
+  if (multi) { row.classList.toggle('chosen'); return syncQuestionFoot(card); }
+  qEl.querySelectorAll('.qRow').forEach((r) => r.classList.toggle('chosen', r === row));
+  other.classList.remove('editing'); ta.classList.add('hidden');
+  questionNext(card);
+}
+function questionSkip(card) {
+  const qEl = card.querySelectorAll('.decQ')[Number(card.dataset.at || 0)];
+  qEl.dataset.skipped = '1';
+  qEl.querySelectorAll('.qRow.chosen').forEach((r) => r.classList.remove('chosen'));
+  questionNext(card);
+}
+document.addEventListener('click', (ev) => {
+  const card = ev.target.closest('.qCard.open');
+  if (!card || card.classList.contains('sending')) return;
+  const row = ev.target.closest('.qRow');
+  if (row && !ev.target.closest('.qOtherText')) return questionPick(card, row);
+  const b = ev.target.closest('button[data-act]');
+  if (!b || b.disabled) return;
+  const act = b.dataset.act;
+  if (act === 'prev' || act === 'next-page') showQuestion(card, Number(card.dataset.at || 0) + (act === 'prev' ? -1 : 1));
+  else if (act === 'next') questionNext(card);
+  else if (act === 'skip') questionSkip(card);
+});
+document.addEventListener('keydown', (ev) => {
+  const card = ev.target.closest?.('.qCard.open');
+  if (!card || card.classList.contains('sending') || ev.isComposing) return;
+  // Enter in "Something else" answers with what you typed (Shift+Enter: new line).
+  if (ev.target.matches('.qOtherText') && ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey) {
+    ev.preventDefault();
+    const qEl = ev.target.closest('.decQ');
+    if (ev.target.value.trim() && qEl.dataset.multi !== '1') questionNext(card);
+    return;
+  }
+  if (ev.target.matches('.qOther') && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); questionPick(card, ev.target); }
+});
+document.addEventListener('input', (ev) => {
+  if (!ev.target.matches?.('.qOtherText')) return;
+  ev.target.style.height = 'auto'; ev.target.style.height = Math.min(ev.target.scrollHeight, 96) + 'px';
+  syncQuestionFoot(ev.target.closest('.qCard'));
+});
 
 // ---------------- cards for a reply ChatLens is running ----------------
 // When a reply sent from here needs your OK (a tool that asks first, Claude's
-// questions, a plan), Claude Code waits and the request shows as a card above the
-// message box, one at a time, worded like the desktop app's. The answer goes
-// straight back into that same running turn.
+// questions, a plan), Claude Code waits and the request shows as a card, one at a
+// time, worded like the desktop app's: a tool or a question in the transcript (under
+// "Needs your input"), a plan in the message box's place. The answer goes straight
+// back into that same running turn.
 const fileOf = (inp) => inp?.file_path || inp?.notebook_path || inp?.path || '';
-const meta = (s) => `<code class="meta">${esc(s)}</code>`;
+const meta = (s) => `<span class="pcMeta">${esc(s)}</span>`;
 function promptTitle(q) {
   const i = q.input || {}, f = fileOf(i) ? meta(baseName(fileOf(i))) : '';
   const ask = (verb, obj = '') => `Allow Claude to <b>${verb}</b>${obj ? ' ' + obj : ''}?`;
@@ -2466,50 +2638,65 @@ function promptTitle(q) {
   if (mcp) return `Allow Claude to <b>use ${esc(mcp[2])} from</b> ${esc(mcp[1].replace(/_/g, ' '))}?`;
   return ask(`use ${esc(q.tool)}`);
 }
+// A file path in a box: its folder dim, its name bold.
+function pathBoxHTML(p) {
+  const m = /^(.*[\\/])?([^\\/]*)$/.exec(String(p || ''));
+  return `<div class="pcPath">${esc(m?.[1] || '')}<b>${esc(m?.[2] ?? p)}</b></div>`;
+}
 function promptDetail(q) {
   const i = q.input || {};
-  if (typeof i.command === 'string') return `<pre class="promptCmd">${esc(i.command)}</pre>`;
-  if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(q.tool)) return `<div class="promptPath">${esc(fileOf(i))}</div>${diffHTML(q.tool, JSON.stringify(i))}`;
-  if (i.url) return `<pre class="promptCmd">${esc(i.url)}</pre>`;
-  if (i.query || i.pattern) return `<pre class="promptCmd">${esc(i.query || i.pattern)}</pre>`;
-  if (q.tool === 'Read' && fileOf(i)) return `<div class="promptPath">${esc(fileOf(i))}</div>`;
+  if (typeof i.command === 'string') return `<pre class="pcCmd">${esc(i.command)}</pre>`;
+  if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(q.tool)) return `${pathBoxHTML(fileOf(i))}<div class="pcDiff">${diffHTML(q.tool, JSON.stringify(i))}</div>`;
+  if (i.url) return `<pre class="pcCmd">${esc(i.url)}</pre>`;
+  if (i.query || i.pattern) return `<pre class="pcCmd">${esc(i.query || i.pattern)}</pre>`;
+  if (q.tool === 'Read' && fileOf(i)) return pathBoxHTML(fileOf(i));
   const json = JSON.stringify(i, null, 2);
-  return json && json !== '{}' ? `<pre class="promptCmd">${esc(json.length > 3000 ? json.slice(0, 3000) + '\n…' : json)}</pre>` : '';
+  return json && json !== '{}' ? `<pre class="pcCmd">${esc(json.length > 3000 ? json.slice(0, 3000) + '\n…' : json)}</pre>` : '';
 }
+const kbds = (...keys) => `<span class="kbds">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span>`;
+const menuItem = (act, label, keys = '', desc = '') => `<button type="button" role="menuitem" data-act="${act}"><span class="miText"><span>${label}</span>${desc ? `<span class="desc">${desc}</span>` : ''}</span>${keys}</button>`;
+// The white primary button with its key hints, and ▾ for the other choices.
+function splitHTML(main, items, aria) {
+  return `<span class="split"><button type="button" class="white" data-act="${main.act}" title="${esc(main.title)}">${main.label}${main.keys}</button><button type="button" class="white caret" data-act="menu" aria-label="${aria}" aria-haspopup="menu"><svg><use href="#i-down"/></svg></button><span class="promptMenu hidden" role="menu">${items}</span></span>`;
+}
+// What "Always allow" does, in the desktop app's words (from Claude Code's own suggestions).
+function alwaysWhyHTML(sugs) {
+  if (!sugs?.length) return '';
+  if (sugs.length === 1 && sugs[0].type === 'setMode' && sugs[0].mode === 'acceptEdits') return '<p class="pcWhy">“Always allow” switches this session to Accept edits, so file edits and commands like rm stop asking.</p>';
+  const code = (s) => `<code>${esc(s)}</code>`;
+  const items = sugs.flatMap((s) => {
+    if (s.type === 'addRules' && s.behavior !== 'deny') return (s.rules || []).map((r) => (r.ruleContent == null ? `every use of ${code(r.toolName)}` : code(ruleText(r))));
+    if (s.type === 'setMode' && s.mode === 'acceptEdits') return ['Accept edits mode (file edits, and file commands such as rm and cp, in this session’s folders)'];
+    if (s.type === 'addDirectories') return (s.directories || []).map((d) => `access to ${code(d)} for this session`);
+    return [];
+  });
+  if (!items.length) return '';
+  const head = sugs.every((s) => s.destination === 'session') ? '“Always allow” lasts for this session and covers:' : '“Always allow” covers:';
+  return items.length === 1 ? `<p class="pcWhy">${head} ${items[0]}</p>` : `<div class="pcWhy">${head}<ul>${items.map((x) => `<li>${x}</li>`).join('')}</ul></div>`;
+}
+const ruleText = (r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
 function promptCardHTML(q, waiting) {
   const head = `data-pid="${esc(q.id)}" data-kind="${q.kind}" data-approval-card-root${q.kind === 'plan' ? ' data-plan-card' : ''}`;
   const more = `<div class="decNote more${waiting ? '' : ' hidden'}">${waiting} more waiting</div>`;
-  if (q.kind === 'question') {
-    const list = q.input?.questions || [];
-    const qs = list.map((qq, qi) => {
-      const type = qq.multiSelect ? 'checkbox' : 'radio', name = `pq-${esc(q.id)}-${qi}`;
-      const row = (val, lbl, desc, other) => `<label class="qOpt"><input type="${type}" name="${name}" value="${esc(val)}"${other ? ' data-other="1"' : ''}><span class="qText"><span class="lbl">${esc(lbl)}</span>${desc && desc.trim() !== String(lbl).trim() ? `<span class="desc">${esc(desc)}</span>` : ''}</span></label>`;
-      return `<div class="decQ${qi ? ' hidden' : ''}" data-q="${qi}" data-multi="${qq.multiSelect ? 1 : 0}" data-text="${esc(qq.question)}">
-        <div class="decHead">${qq.header ? `<span class="decTag">${esc(qq.header)}</span>` : ''}${esc(qq.question)}</div>
-        <div class="qOpts">${(qq.options || []).map((o) => row(o.label, o.label, o.description)).join('')}${row('', 'Other', '', true)}</div>
-        <textarea class="qOtherText hidden" rows="1" aria-label="Other option" placeholder="Type your own answer here"></textarea></div>`;
-    }).join('');
-    const pager = list.length > 1 ? `<div class="qPager"><button type="button" class="iconBtn" data-act="prev" aria-label="Show previous question">‹</button><span class="qPos">1 of ${list.length}</span><button type="button" class="iconBtn" data-act="next-page" aria-label="Show next question">›</button></div>` : '';
-    return `<div class="decCard open promptCard" ${head} data-at="0">${pager}${qs}
-      <div class="promptFoot"><button type="button" data-act="skip">Skip</button><button type="button" class="primary" data-act="next" title="Ctrl+Enter">${list.length > 1 ? 'Next' : 'Submit'}</button></div>${more}</div>`;
-  }
+  if (q.kind === 'question') return needPillHTML() + questionCardHTML(q.input?.questions || [], head, more);
   if (q.kind === 'plan') {
-    const plan = q.input?.plan || '';
-    return `<div class="decCard open promptCard" ${head}>
-      ${plan.trim() ? '<div class="promptPlanBar"><button type="button" class="pill" data-open-plan>Open plan</button></div>' : ''}
-      <div class="promptPlan body">${plan.trim() ? linkify(md(plan)) : '<p class="muted">Claude hasn’t written a plan, so there’s nothing to review.</p>'}</div>
-      <div class="promptNote hidden"><div class="noteHead"><button type="button" class="iconBtn" data-act="back" aria-label="Back">‹</button><b>Plan feedback</b></div>
-        <textarea class="promptMsg" rows="2" placeholder="What should change?"></textarea>
-        <div class="promptFoot"><button type="button" class="primary" data-act="revise" disabled title="Say what should change.">Revise</button></div></div>
-      <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise…</button><button type="button" data-act="accept-default">Accept</button><span class="split"><button type="button" class="primary" data-act="accept" title="Ctrl+Enter">Accept and allow edits</button><button type="button" class="primary caret" data-act="menu" aria-label="More accept options"><svg><use href="#i-down"/></svg></button>
-        <span class="promptMenu hidden"><button type="button" data-act="accept-auto">Accept and use auto mode</button><button type="button" data-act="accept-bypass">Accept and bypass permissions</button></span></span></div>${more}</div>`;
+    const plan = q.input?.plan || '', title = planTitle(plan);
+    return `<div class="decCard open promptCard planPrompt" ${head}>
+      <div class="pcHead"><div class="pcHeadText"><div>Claude proposed a plan</div>${title ? `<div class="pcSub">${esc(title)}</div>` : '<div class="pcSub">Claude hasn’t written a plan, so there’s nothing to review.</div>'}</div>${plan.trim() ? '<button type="button" class="pcOpen" data-open-plan>Open plan</button>' : ''}</div>
+      <div class="pcBody">
+        <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Plan feedback" placeholder="What should change?"></textarea>
+          <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="white" data-act="revise" disabled title="Say what should change.">Revise</button></div></div>
+        <div class="promptFoot main"><button type="button" data-act="reject">Reject</button><button type="button" data-act="revise-open" title="Esc">Revise...</button>${splitHTML({ act: 'accept-auto', label: 'Accept and use auto mode', keys: kbds('Ctrl', '⏎'), title: 'Ctrl+Enter' }, menuItem('accept', 'Accept and allow edits') + menuItem('accept-default', 'Accept') + menuItem('accept-bypass', 'Accept and bypass permissions'), 'More accept options')}</div>${more}</div></div>`;
   }
-  const lede = q.input?.description ? `<div class="promptLede">${esc(q.input.description)}</div>` : '';
-  return `<div class="decCard open promptCard" ${head}><div class="promptTitle">${promptTitle(q)}</div>${lede}${promptDetail(q)}
-    <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Note for Claude" placeholder="Tell Claude what to do instead"></textarea>
-      <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="primary" data-act="deny-note" disabled title="Write a note first.">Deny and send</button></div></div>
-    <div class="promptFoot main"><button type="button" data-act="deny" title="Esc">Deny</button><button type="button" data-act="note">Add note</button>${q.suggestions?.length ? `<button type="button" data-act="always" title="${esc(alwaysTip(q.suggestions))} (Ctrl+Shift+Enter)">Always allow</button>` : ''}<span class="split"><button type="button" class="primary" data-act="allow" title="Ctrl+Enter">Allow once</button><button type="button" class="primary caret" data-act="menu" aria-label="More allow options"><svg><use href="#i-down"/></svg></button>
-      <span class="promptMenu hidden"><button type="button" data-act="allow-auto">Allow and switch to Auto<span class="desc">Auto reviews the rest of this session.</span></button></span></span></div>${more}</div>`;
+  const sugs = !!q.suggestions?.length;
+  const lede = q.input?.description && typeof q.input.command === 'string' ? `<p class="pcWhy">${esc(q.input.description)}</p>` : '';
+  const primary = sugs ? { act: 'always', label: 'Always allow', keys: kbds('Ctrl', 'Shift', '⏎'), title: `${alwaysTip(q.suggestions)} (Ctrl+Shift+Enter)` } : { act: 'allow', label: 'Allow once', keys: kbds('Ctrl', '⏎'), title: 'Ctrl+Enter' };
+  const items = (sugs ? menuItem('allow', 'Allow once', kbds('Ctrl', '⏎')) : '') + menuItem('allow-auto', 'Allow and switch to Auto', '', 'Auto reviews the rest of this session.');
+  return needPillHTML() + `<div class="decCard open promptCard permCard" ${head}><div class="pcHead">${promptTitle(q)}</div>
+    <div class="pcBody">${lede}${alwaysWhyHTML(q.suggestions)}${promptDetail(q)}
+      <div class="promptNote hidden"><textarea class="promptMsg" rows="2" aria-label="Note for Claude" placeholder="Tell Claude what to do instead"></textarea>
+        <div class="promptFoot"><button type="button" data-act="back">Back</button><button type="button" class="white" data-act="deny-note" disabled title="Write a note first.">Deny and send</button></div></div>
+      <div class="promptFoot main"><button type="button" data-act="note">Add note</button><button type="button" data-act="deny" title="Esc">Deny</button>${splitHTML(primary, items, 'More allow options')}</div>${more}</div></div>`;
 }
 // What "Always allow" saves, in the desktop app's words.
 const ALWAYS_WHERE = { session: 'Applies to this session only', projectSettings: 'Saves to project settings', localSettings: 'Saves to local project settings', userSettings: 'Saves to user settings (all projects)' };
@@ -2518,21 +2705,39 @@ function alwaysTip(sugs) {
   if (s.type === 'setMode' && s.mode === 'acceptEdits') return 'Switches this session to Accept edits';
   return ALWAYS_WHERE[s.destination] || 'Don’t ask again for this tool';
 }
+// The turn's plan, above "Needs your input" (the turn box steps aside while a card is open).
+function inlinePlanHTML() {
+  const pl = state.chat && !state.chat.subagent ? planState(state.chat) : null;
+  return pl ? `<div class="tbCard inlinePlan">${planHTML(pl, true)}</div>` : '';
+}
 // Drawn only when the open request changes, so typing in a card isn't lost.
 function drawPrompts() {
   const p = state.pending, t = $('#transcript');
   const open = p && !p.done && state.chat?.session_id === p.sessionId ? (p.reply.prompts || []) : [];
-  let dock = $('#promptDock');
   const hint = () => { if (typeof busyHint === 'function') busyHint(); }; // the hint under the box says what Esc does now
-  if (!open.length) { if (dock) { dock.remove(); hint(); } return; }
+  const isPlan = open[0]?.kind === 'plan';
+  let dock = $('#promptDock'), pdock = $('#planDock');
+  let gone = false;
+  if (dock && (!open.length || isPlan)) { dock.remove(); dock = null; gone = true; }
+  if (pdock && !isPlan) { pdock.remove(); pdock = null; $('#replyBar').classList.remove('planMode'); gone = true; }
+  if (!open.length) { if (gone) hint(); return; }
   const key = open[0].id + '+' + (open.length - 1);
-  if (dock?.dataset.key === key) return;
-  if (!dock) { dock = document.createElement('div'); dock.id = 'promptDock'; dock.className = 'entry assistant'; t.appendChild(dock); }
-  const same = dock.dataset.key?.split('+')[0] === open[0].id;
-  dock.dataset.key = key;
-  if (same) { const n = dock.querySelector('.decNote.more'); if (n) { n.textContent = `${open.length - 1} more waiting`; n.classList.toggle('hidden', open.length < 2); } return; } // only the queue count changed
-  dock.innerHTML = promptCardHTML(open[0], open.length - 1);
-  syncPromptButtons(dock.querySelector('.promptCard'));
+  let host = isPlan ? pdock : dock;
+  if (host?.dataset.key === key) return;
+  if (!host) {
+    host = document.createElement('div');
+    if (isPlan) {
+      // A plan to approve takes the message box's place; the row under the box stays.
+      host.id = 'planDock';
+      $('#replyBar .composerBox').before(host);
+      $('#replyBar').classList.add('planMode');
+    } else { host.id = 'promptDock'; host.className = 'entry assistant'; t.appendChild(host); }
+  }
+  const same = host.dataset.key?.split('+')[0] === open[0].id;
+  host.dataset.key = key;
+  if (same) { const n = host.querySelector('.decNote.more'); if (n) { n.textContent = `${open.length - 1} more waiting`; n.classList.toggle('hidden', open.length < 2); } return; } // only the queue count changed
+  host.innerHTML = (isPlan ? '' : inlinePlanHTML()) + promptCardHTML(open[0], open.length - 1);
+  syncPromptButtons(host.querySelector('.promptCard'));
   hint();
   t.scrollTop = t.scrollHeight;
 }
@@ -2554,56 +2759,12 @@ async function answerPrompt(card, decision) {
     if (/no longer open/i.test(e.message)) { p.reply.prompts = (p.reply.prompts || []).filter((x) => x.id !== card.dataset.pid); drawPending(); }
   }
 }
-// AskUserQuestion: one question at a time, like the desktop card.
-function questionAnswer(qEl) {
-  const picks = [];
-  let other = false;
-  qEl.querySelectorAll('.qOpt input:checked').forEach((inp) => { if (inp.dataset.other) other = true; else picks.push(inp.value); });
-  if (other) picks.push(qEl.querySelector('.qOtherText').value.trim() || 'Something else');
-  if (qEl.dataset.skipped === '1') return '[No preference]';
-  if (!picks.length) return null;
-  return qEl.dataset.multi === '1' ? picks : picks[0];
-}
-function showQuestion(card, at) {
-  const qs = card.querySelectorAll('.decQ');
-  at = Math.max(0, Math.min(qs.length - 1, at));
-  card.dataset.at = at;
-  qs.forEach((q, k) => q.classList.toggle('hidden', k !== at));
-  keepCardInView();
-  const pos = card.querySelector('.qPos'); if (pos) pos.textContent = `${at + 1} of ${qs.length}`;
-  syncPromptButtons(card);
-}
 function syncPromptButtons(card) {
-  if (card.dataset.kind === 'question') {
-    const qs = card.querySelectorAll('.decQ'), at = Number(card.dataset.at || 0), cur = qs[at];
-    const next = card.querySelector('[data-act="next"]');
-    const last = at === qs.length - 1;
-    next.textContent = last ? 'Submit' : 'Next';
-    const blank = [...qs].findIndex((q) => questionAnswer(q) == null);
-    const ok = cur && questionAnswer(cur) != null && (!last || blank < 0);
-    next.disabled = !ok || card.classList.contains('sending');
-    next.title = ok ? 'Ctrl+Enter' : last && blank >= 0 && blank !== at ? `Question ${blank + 1} is unanswered` : 'Choose an option or skip this question';
-    const prev = card.querySelector('[data-act="prev"]'), fwd = card.querySelector('[data-act="next-page"]');
-    if (prev) prev.disabled = at === 0;
-    if (fwd) fwd.disabled = last;
-  }
+  if (!card) return;
+  if (card.classList.contains('qCard')) return syncQuestionFoot(card);
   const note = card.querySelector('.promptNote:not(.hidden) .promptMsg');
   const send = card.querySelector('[data-act="deny-note"], [data-act="revise"]');
   if (send) send.disabled = !note || !note.value.trim() || card.classList.contains('sending');
-}
-function submitQuestions(card) {
-  const answers = {};
-  for (const qEl of card.querySelectorAll('.decQ')) {
-    const a = questionAnswer(qEl);
-    if (a == null) return showQuestion(card, Number(qEl.dataset.q));
-    answers[qEl.dataset.text] = a;
-  }
-  answerPrompt(card, { answers });
-}
-function questionNext(card) {
-  const qs = card.querySelectorAll('.decQ'), at = Number(card.dataset.at || 0);
-  if (questionAnswer(qs[at]) == null) return;
-  if (at < qs.length - 1) showQuestion(card, at + 1); else submitQuestions(card);
 }
 function openNote(card, show) {
   card.querySelector('.promptNote')?.classList.toggle('hidden', !show);
@@ -2615,6 +2776,7 @@ function openNote(card, show) {
 const keepCardInView = () => { const t = $('#transcript'); t.scrollTop = t.scrollHeight; };
 function promptAct(card, act) {
   const note = card.querySelector('.promptNote .promptMsg')?.value.trim() || '';
+  if (act !== 'menu') card.querySelector('.promptMenu')?.classList.add('hidden');
   if (act === 'allow' || act === 'always') answerPrompt(card, { allow: true, always: act === 'always' });
   else if (act === 'deny') answerPrompt(card, { allow: false });
   else if (act === 'note' || act === 'revise-open') openNote(card, true);
@@ -2627,45 +2789,27 @@ function promptAct(card, act) {
   else if (act === 'accept-bypass') answerPrompt(card, { allow: true, mode: 'bypassPermissions' });
   else if (act === 'allow-auto') answerPrompt(card, { allow: true, mode: 'auto' });
   else if (act === 'menu') card.querySelector('.promptMenu')?.classList.toggle('hidden');
-  else if (act === 'prev') showQuestion(card, Number(card.dataset.at) - 1);
-  else if (act === 'next-page') showQuestion(card, Number(card.dataset.at) + 1);
-  else if (act === 'next') questionNext(card);
-  else if (act === 'skip') {
-    const qEl = card.querySelectorAll('.decQ')[Number(card.dataset.at || 0)];
-    qEl.dataset.skipped = '1';
-    qEl.querySelectorAll('input:checked').forEach((i) => (i.checked = false));
-    questionNext(card);
-  }
 }
-$('#transcript').addEventListener('click', (ev) => {
+// The plan card lives in the message box's place, so these listen on the whole page.
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('.promptCard .split')) document.querySelectorAll('.promptCard .promptMenu:not(.hidden)').forEach((m) => m.classList.add('hidden'));
   const card = ev.target.closest('.promptCard');
-  if (!card || card.classList.contains('sending')) return;
+  if (!card || card.classList.contains('qCard') || card.classList.contains('sending')) return;
   if (ev.target.closest('[data-open-plan]')) return openPane('plan'); // the plan in the Plan pane beside the chat
   const b = ev.target.closest('button[data-act]');
   if (b && !b.disabled) promptAct(card, b.dataset.act);
 });
-$('#transcript').addEventListener('change', (ev) => {
-  const card = ev.target.closest('.promptCard');
-  if (!card || !ev.target.matches('.qOpt input')) return;
-  const qEl = ev.target.closest('.decQ');
-  delete qEl.dataset.skipped;
-  const other = qEl.querySelector('.qOpt input[data-other]');
-  qEl.querySelector('.qOtherText').classList.toggle('hidden', !other.checked);
-  if (ev.target === other && other.checked) qEl.querySelector('.qOtherText').focus();
-  syncPromptButtons(card);
-  keepCardInView();
-});
-$('#transcript').addEventListener('input', (ev) => {
-  const card = ev.target.closest('.promptCard');
-  if (!card) return;
-  if (ev.target.matches('textarea')) { ev.target.style.height = 'auto'; ev.target.style.height = Math.min(ev.target.scrollHeight, 96) + 'px'; }
+document.addEventListener('input', (ev) => {
+  const card = ev.target.closest?.('.promptCard');
+  if (!card || !ev.target.matches('.promptMsg')) return;
+  ev.target.style.height = 'auto'; ev.target.style.height = Math.min(ev.target.scrollHeight, 96) + 'px';
   syncPromptButtons(card);
 });
 // Shortcuts while a card is open: Ctrl+Enter allows / accepts / goes on, Ctrl+Shift+Enter always allows, Esc denies (or opens Revise for a plan).
 // They work from the message box too, where the cursor is after you send (as in the desktop app):
 // Esc always (unless a / or @ menu is open), Ctrl+Enter while the box is empty (with text it queues it).
 document.addEventListener('keydown', (ev) => {
-  const card = $('#promptDock .promptCard');
+  const card = document.querySelector('#promptDock .promptCard, #planDock .promptCard');
   if (!card || card.classList.contains('sending') || ev.isComposing) return;
   if (!(ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)))) return;
   const a = document.activeElement, inCard = card.contains(a);
@@ -2673,14 +2817,16 @@ document.addEventListener('keydown', (ev) => {
   if (inReply && (ev.key === 'Escape' ? $('#slashMenu') || $('#mentionMenu') : a.value.trim())) return;
   if (!inCard && !inReply && a && a !== document.body && a.matches('input, textarea, select, [contenteditable]')) return;
   if (document.querySelector('.ctxMenu, #msgMenu') || !$('#settings').classList.contains('hidden')) return;
+  const menu = card.querySelector('.promptMenu:not(.hidden)');
+  if (menu && ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); return menu.classList.add('hidden'); }
   const noteOpen = !!card.querySelector('.promptNote:not(.hidden)');
   const kind = card.dataset.kind;
   let act = null;
   if (ev.key === 'Enter') {
     if (noteOpen) act = () => promptAct(card, kind === 'plan' ? 'revise' : 'deny-note');
     else if (kind === 'permission') act = () => { if (!ev.shiftKey) promptAct(card, 'allow'); else if (card.querySelector('[data-act="always"]')) promptAct(card, 'always'); };
-    else if (kind === 'plan') act = () => promptAct(card, 'accept');
-    else act = () => { if (!card.querySelector('[data-act="next"]').disabled) promptAct(card, 'next'); };
+    else if (kind === 'plan') act = () => promptAct(card, 'accept-auto');
+    else act = () => { const next = card.querySelector('[data-act="next"]'); if (!next.classList.contains('hidden') && !next.disabled) questionNext(card); };
   } else if (noteOpen) act = () => openNote(card, false);
   else if (kind === 'permission') act = () => promptAct(card, 'deny');
   else if (kind === 'plan') act = () => promptAct(card, 'revise-open');
@@ -2688,6 +2834,7 @@ document.addEventListener('keydown', (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation();
   act();
 }, true);
+
 // Accepting a plan switches the chat's mode (as in the desktop app): the next message uses it too.
 function modeChanged(reply, mode) {
   if (state.pending?.reply !== reply || state.chat?.session_id !== state.pending.sessionId) return;
@@ -4065,11 +4212,10 @@ function isTrailing(el) {
   for (let n = el.nextElementSibling; n; n = n.nextElementSibling) if (n.matches('.entry:not(.hidden):not(.act), #pendingTurn')) return false;
   return true;
 }
-function runLabel(shown, calls, results) {
+function runLabel(shown, calls, results, stats) {
   const last = shown.at(-1);
   if (calls.length && isChatBusy() && isTrailing(last) && !last.classList.contains('tool')) return { text: runningLabel(calls.at(-1)), live: true };
-  const text = activityLabel(calls, results);
-  return text ? { text } : null;
+  return activityLabel(calls, results, stats);
 }
 
 // ---- status rows: compaction, turn errors ----
@@ -4207,6 +4353,10 @@ function workingLineHTML(p) {
   // Prompt cards come and go with the stream: the turn box follows.
   const np = (p.reply.prompts || []).length;
   if (p._wlPrompts !== np) { p._wlPrompts = np; setTimeout(renderTurnBox, 0); }
+  // Waiting for you: the call that asks reads "Writing  test-file.txt ›" (the card below says the rest).
+  const ask = !p.stopping && (p.reply.prompts || [])[0];
+  if (ask?.kind === 'permission') return `<div class="waitLine">${verbTargetHTML(verbTarget([ask.tool, inputLabel(JSON.stringify(ask.input || {})), 0, ask.input?.description || '']))}<svg><use href="#i-down"/></svg></div>`;
+  if (ask) return '';
   const label = p.stopping ? 'Stopping…' : /^\s*\/compact\b/.test(p.text || '') ? 'Compacting session…' : /^Reconnecting/.test(p.status || '') ? 'Reconnecting…' : 'Working…';
   const step = p.stopping ? '' : pendingStep(p);
   return `${step ? `<div class="focusLine">${esc(step)}</div>` : ''}${workingLine(p.startedAt, p.reply.tokens, label)}`;
@@ -4230,12 +4380,12 @@ $('#transcript').addEventListener('scroll', () => {
 // ---- the turn box: one card between the transcript and the reply box ----
 // It holds Claude's plan while it works, or the next-step box (wrap_up) when it's done.
 function replayPlan(tools) {
-  let items = null;
+  let items = null, intro = '';
   for (const t of tools) {
     if (t.name === 'mcp__ccd_turn__wrap_up') { items = null; continue; }
     if (!isPlanTool(t)) continue;
     let p; try { p = typeof t.input === 'string' ? JSON.parse(t.input) : t.input; } catch { continue; }
-    if (p.items || p.todos) items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status }));
+    if (p.items || p.todos) { items = (p.items || p.todos).map((x) => ({ text: x.content || x.activeForm || '', status: x.status })); intro = typeof p.intro === 'string' ? p.intro : ''; }
     if (!items) continue;
     if (p.advance) {
       const cur = items.findIndex((x) => x.status === 'in_progress'); if (cur >= 0) items[cur].status = 'completed';
@@ -4244,6 +4394,7 @@ function replayPlan(tools) {
     for (const n of p.done || []) if (items[n - 1]) items[n - 1].status = 'completed';
     if (p.start && items[p.start - 1]) items[p.start - 1].status = 'in_progress';
   }
+  if (items) items.intro = intro; // the plan's bold heading
   return items;
 }
 function planState(c) {
@@ -4295,7 +4446,8 @@ function chipPrompt(a) {
   if (a.action === 'correct_slash_command' && a.name) return `/${a.name}`;
   return APP_ACTION_TEXT[a.action] || a.label || '';
 }
-function planHTML(pl) {
+// blocked: the turn waits for you (or the plan is from before your message): the step shows ⋯, not a spinner.
+function planHTML(pl, blocked = pl.stale) {
   const items = pl.items, N = items.length, MAX = 12;
   let start = 0;
   if (N > MAX && !state.planOpen) {
@@ -4304,8 +4456,10 @@ function planHTML(pl) {
   }
   const end = state.planOpen ? N : Math.min(N, start + MAX);
   const activeIdx = items.findIndex((x) => x.status === 'in_progress');
-  const rows = items.slice(start, end).map((x, k) => `<li class="tbStep ${esc(x.status)}"><i></i><span>${esc(x.text)}</span>${start + k === activeIdx && pl.agents ? `<div class="tbSub">${pl.agents === 1 ? '1 subagent working' : `${pl.agents} subagents working`}</div>` : ''}</li>`).join('');
-  return `<div class="tbPlan">${pl.stale ? '<div class="tbStale">Plan from before your last message</div>' : ''}${start ? `<button type="button" class="tbFold" data-plan-open>${start} earlier steps</button>` : ''}<ol>${rows}</ol>${N - end ? `<button type="button" class="tbFold" data-plan-open>${N - end} more to go</button>` : ''}</div>`;
+  const icon = (x) => (blocked && x.status === 'in_progress' ? '<svg class="tbWait" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><circle class="d" cx="5.3" cy="8" r=".9"/><circle class="d" cx="8" cy="8" r=".9"/><circle class="d" cx="10.7" cy="8" r=".9"/></svg>' : '<i></i>');
+  const rows = items.slice(start, end).map((x, k) => `<li class="tbStep ${esc(x.status)}${blocked ? ' blocked' : ''}">${icon(x)}<span>${esc(x.text)}</span>${start + k === activeIdx && pl.agents ? `<div class="tbSub">${pl.agents === 1 ? '1 subagent working' : `${pl.agents} subagents working`}</div>` : ''}</li>`).join('');
+  const intro = !pl.stale && items.intro ? `<h4 class="tbIntro">${esc(items.intro)}</h4>` : '';
+  return `<div class="tbPlan">${pl.stale ? '<div class="tbStale">Plan from before your last message</div>' : intro}${start ? `<button type="button" class="tbFold" data-plan-open>${start} earlier steps</button>` : ''}<ol>${rows}</ol>${N - end ? `<button type="button" class="tbFold" data-plan-open>${N - end} more to go</button>` : ''}</div>`;
 }
 function nextHTML(n) {
   const chips = n.actions.map((a, k) => `<button type="button" class="tbChip ${k === 0 ? 'primary' : ''}" data-testid="next-step-chip" data-k="${k}" title="${esc(chipLabel(a))}${k === 0 ? ' (Ctrl+Enter)' : ''}">${esc(chipLabel(a))}</button>`).join('');
@@ -4317,6 +4471,7 @@ function nextHTML(n) {
 }
 function renderTurnBox() {
   syncViewUI();
+  if ($('#planDock')) drawPrompts(); // a plan card in the box's place belongs to one chat only
   const box = $('#turnBox'), c = state.chat;
   // The box takes room from the transcript: keep its end in view if you were there.
   const tr = $('#transcript'), h0 = box.offsetHeight, atEnd = tr.scrollTop + tr.clientHeight > tr.scrollHeight - 60;
@@ -4327,7 +4482,7 @@ function renderTurnBox() {
   const next = c && !state.newChat && !c.subagent && !prompting ? nextStepState(c) : null;
   const plan = c && !state.newChat && !c.subagent && !next && !prompting ? planState(c) : null;
   if (!next && !plan) { box.classList.add('hidden'); box.innerHTML = ''; box.dataset.sig = ''; return; }
-  const sig = JSON.stringify([next, plan, state.planOpen]);
+  const sig = JSON.stringify([next, plan, plan?.items.intro, state.planOpen]);
   if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = `<div class="tbCard">${next ? nextHTML(next) : planHTML(plan)}</div>`; }
   box.classList.remove('hidden');
 }
@@ -4387,9 +4542,9 @@ $('#transcript').addEventListener('contextmenu', (ev) => {
   const item = (act, label, desc = '', off = false) => `<button type="button" role="menuitem" data-act="${act}" ${off ? 'disabled' : ''}><span>${esc(label)}</span>${desc ? `<small>${esc(desc)}</small>` : ''}</button>`;
   const m = document.createElement('div');
   m.id = 'msgMenu'; m.className = 'ctxMenu'; m.setAttribute('role', 'menu');
-  const pinned = chEdits().pins.some((p) => p.uuid === e.uuid);
-  m.innerHTML = item('copy', 'Copy message') + item('copymd', 'Copy message as Markdown') + item(pinned ? 'unpin' : 'pin', pinned ? 'Unpin chapter' : 'Pin as chapter') + '<hr>' +
-    item('edit', 'Edit', 'Rewinds to here, then sends your edit', !e.parent) +
+  // The desktop app's menu (Edit stays on the hover row; pin chapters from the chapter list).
+  m.innerHTML = item('copy', 'Copy message') + item('copymd', 'Copy message as Markdown') + '<hr>' +
+    item('attach', 'Attach message as context') + '<hr>' +
     item('rewind', 'Rewind to here', 'Takes this and what follows out of the conversation', !e.parent) +
     item('fork', 'Fork from here', 'Starts a new session, keeps this one');
   document.body.appendChild(m);
@@ -4400,14 +4555,46 @@ $('#transcript').addEventListener('contextmenu', (ev) => {
     const b = ce.target.closest('[data-act]');
     if (!b || b.disabled) return;
     closeMsgMenu();
-    if (b.dataset.act === 'pin' || b.dataset.act === 'unpin') return pinChapter(e, b.dataset.act === 'pin');
-    const sel = { copy: '[data-copy]', edit: '[data-msg-edit]', rewind: '[data-msg-rewind]', fork: '[data-edit]' }[b.dataset.act];
+    if (b.dataset.act === 'attach') return attachQuote(e.text || '');
+    const sel = { copy: '[data-copy]', rewind: '[data-msg-rewind]', fork: '[data-edit]' }[b.dataset.act];
     if (sel) return ent.querySelector(sel)?.click();
     try { await navigator.clipboard.writeText(e.text || ''); } catch { replyNotice('The browser blocked copying.'); }
   };
 });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('#msgMenu')) closeMsgMenu(); });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMsgMenu(); });
+// "Attach message as context": the message rides along as a quote chip in the message box and
+// goes, as a quote, at the top of the next message you send.
+state.quotes = [];
+function drawQuotes() {
+  let box = $('#replyQuotes');
+  if (!box) { box = document.createElement('div'); box.id = 'replyQuotes'; box.className = 'quoteChips'; $('#replyBar .composerBox').prepend(box); }
+  box.classList.toggle('hidden', !state.quotes.length);
+  box.innerHTML = state.quotes.map((q, k) => `<span class="quoteChip" title="${esc(q.slice(0, 600))}"><span class="qcMark" aria-hidden="true">“</span><span class="qcText">${esc(q.replace(/\s+/g, ' ').slice(0, 90))}</span><button type="button" class="qcX" data-quote-x="${k}" aria-label="Remove attached message"><svg><use href="#i-close"/></svg></button></span>`).join('');
+}
+function attachQuote(text) {
+  if (!text.trim() || state.quotes.includes(text)) return $('#reply').focus();
+  state.quotes.push(text);
+  drawQuotes();
+  $('#reply').focus();
+  updateSendButton();
+}
+document.addEventListener('click', (ev) => {
+  const x = ev.target.closest('[data-quote-x]');
+  if (!x) return;
+  state.quotes.splice(Number(x.dataset.quoteX), 1);
+  drawQuotes();
+});
+// On send, the quotes go into the message's text (and stay there if the send is refused).
+function foldQuotes() {
+  if (!state.quotes.length) return;
+  const quoted = state.quotes.map((q) => q.trim().split('\n').map((l) => '> ' + l).join('\n')).join('\n\n');
+  const own = $('#reply').value.trim();
+  $('#reply').value = own ? `${quoted}\n\n${own}` : quoted;
+  state.quotes = [];
+  drawQuotes();
+}
+window.addEventListener('hashchange', () => { if (state.quotes.length) { state.quotes = []; drawQuotes(); } });
 $('#transcript').addEventListener('scroll', closeMsgMenu, { passive: true });
 
 // ---- Settings: Summary and next steps, Default transcript view, Transcript width ----
