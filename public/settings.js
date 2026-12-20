@@ -218,7 +218,10 @@ const KEYMAP = [
   { id: 'view', sec: 'Sessions', label: 'Transcript view', keys: ['Ctrl+O'], run: () => setViewMode(VIEWS[(VIEWS.indexOf(viewMode()) + 1) % VIEWS.length], true), can: chatOpen },
   { id: 'top', sec: 'Sessions', label: 'Scroll to top', keys: ['Ctrl+↑'], run: () => scrollTranscript(false), can: (e) => !inTextNow(e) },
   { id: 'bottom', sec: 'Sessions', label: 'Scroll to bottom', keys: ['Ctrl+↓'], run: () => scrollTranscript(true), can: (e) => !inTextNow(e) },
-  { id: 'deny', sec: 'Sessions', label: 'Deny permission request', keys: ['Esc'], fixed: 'Esc answers the card that is open.' },
+  // keys of the card that is open (permission, question, plan): they may share keys with the shortcuts above
+  { id: 'deny', sec: 'Sessions', label: 'Deny permission request', keys: ['Esc'], ctx: 'card' },
+  { id: 'allowOnce', sec: 'Sessions', label: 'Allow once, or accept the plan', keys: ['Ctrl+Enter'], ctx: 'card' },
+  { id: 'alwaysAllow', sec: 'Sessions', label: 'Always allow', keys: ['Ctrl+Shift+Enter'], ctx: 'card' },
   { id: 'rewind', sec: 'Sessions', label: 'Rewind the session to an earlier message', keys: ['Esc Esc'], fixed: 'Esc twice in the empty message box edits your last message.' },
   { id: 'changes', sec: 'Changes and files', label: 'Toggle changes', keys: ['Ctrl+Shift+D'], run: () => (paneOn('diff') ? closePane('diff') : openChanges({})), can: chatOpen },
   { id: 'closePane', sec: 'Panes', label: 'Close pane', keys: ['Ctrl+\\'], run: () => closePane(), can: () => !!state.paneKind },
@@ -246,6 +249,10 @@ function setKeys(id, keys) {
   const all = customKeys(), s = keyById.get(id);
   if (keys == null || JSON.stringify(keys) === JSON.stringify(s.keys)) delete all[id]; else all[id] = keys;
   ls.set('keyBindings', all);
+// A card's keys only count while it is open, so they are checked against each other, not the rest.
+const sameCtx = (a, b) => (a.ctx || '') === (b.ctx || '');
+const cardKeys = (id) => keysOf(keyById.get(id));
+const isCardKey = (k) => !!k && cardOpen() && KEYMAP.some((s) => s.ctx === 'card' && keysOf(s).includes(k));
   syncSheet();
 }
 
@@ -256,11 +263,13 @@ window.addEventListener('keydown', (e) => {
   const box = e.target === $('#reply') || e.target === $('#prompt');
   if (box && e.key === 'Enter' && newlineMode() && !coarse && !$('#slashMenu') && !$('#mentionMenu') && !cmenu) {
     const ctrl = e.ctrlKey || e.metaKey;
+  const k = comboOf(e);
+  // An open card's keys go to the card (from the empty message box too; with text there they send or queue it).
+  if (isCardKey(k) && !(e.target === $('#reply') && $('#reply').value.trim())) return;
     if (!ctrl && !e.altKey) { e.stopImmediatePropagation(); return; } // the box adds the new line
-    if (ctrl && !e.altKey && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); return (e.target === $('#reply') ? $('#replyBar') : $('#composer')).requestSubmit(); }
+    if (ctrl && !e.altKey && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); return e.target === $('#reply') ? sendFromKeys() : $('#composer').requestSubmit(); }
     if (ctrl && e.altKey && e.shiftKey && e.target === $('#reply')) { e.preventDefault(); e.stopImmediatePropagation(); return queueFromBox(); }
   }
-  const k = comboOf(e);
   if (!k) return;
   for (const s of KEYMAP) {
     if (!s.run || s.fixed || !(s.own || isCustom(s))) continue;
@@ -268,7 +277,7 @@ window.addEventListener('keydown', (e) => {
   }
   for (const s of KEYMAP) {
     if (!s.run || s.own || !isCustom(s) || !s.keys.includes(k)) continue;
-    if (KEYMAP.some((t) => t !== s && !t.fixed && keysOf(t).includes(k))) continue;
+    if (KEYMAP.some((t) => t !== s && !t.fixed && sameCtx(t, s) && keysOf(t).includes(k))) continue;
     if (s.block?.(e) ?? true) { e.stopImmediatePropagation(); return; } // the browser still gets the key
   }
 }, true);
@@ -367,7 +376,7 @@ $('#settings .keysPage').addEventListener('click', (e) => {
 $('#settings .keysPage').addEventListener('change', (e) => {
   if (e.target.id !== 'setEnterNewline') return;
   ls.set('enterNewline', e.target.checked);
-  syncSheet(); drawKeysPage();
+  syncSheet(); drawKeysPage(); setReplyPlaceholder(); busyHint();
 });
 // Rebinding: the next keys pressed become the shortcut. Esc cancels, Backspace sets None.
 function startKeyCapture(id) { keyCapture = { id, msg: '' }; document.addEventListener('keydown', onKeyCapture, true); }
@@ -383,7 +392,7 @@ function onKeyCapture(e) {
   const why = keyRefusal(k);
   if (why) { keyCapture.msg = `${why} Try another, or Esc to cancel.`; return drawKeysPage(); }
   // A key does one thing: it moves here from any other shortcut that had it.
-  const from = KEYMAP.find((t) => t !== s && !t.fixed && keysOf(t).includes(k));
+  const from = KEYMAP.find((t) => t !== s && !t.fixed && sameCtx(t, s) && keysOf(t).includes(k));
   if (from) { setKeys(from.id, keysOf(from).filter((x) => x !== k)); sbToast(`${k} was “${from.label}”. That shortcut now has ${keysOf(from).filter((x) => !browserKeeps(x)).join(' or ') || 'no keys'}.`); }
   setKeys(s.id, [k]);
   stopKeyCapture();

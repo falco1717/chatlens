@@ -479,8 +479,9 @@ function busyHint() {
   const has = !!$('#reply').value.trim();
   // With a card open, Esc and Ctrl+Enter from the empty box answer the card (they don't stop Claude).
   const kind = $('#promptDock .promptCard, #planDock .promptCard')?.dataset.kind;
-  const cardHint = kind === 'permission' ? 'Esc to deny, Ctrl+Enter to allow' : kind === 'plan' ? 'Esc to revise the plan, Ctrl+Enter to accept' : kind ? 'Ctrl+Enter to answer' : '';
-  setComposerHint(!replyBusy() ? '' : has ? 'Enter to send, Ctrl+Enter to queue for later' : cardHint || (queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop'));
+  const no = cardKey('deny'), yes = cardKey('allowOnce'), say = (a, b) => [a, b].filter(Boolean).join(', ');
+  const cardHint = kind === 'permission' ? say(no && `${no} to deny`, yes && `${yes} to allow`) : kind === 'plan' ? say(no && `${no} to revise the plan`, yes && `${yes} to accept`) : ''; // a question is answered by picking
+  setComposerHint(!replyBusy() ? '' : has ? (newlineMode() ? 'Ctrl+Enter to send, Ctrl+Alt+Shift+Enter to queue for later' : 'Enter to send, Ctrl+Enter to queue for later') : kind ? cardHint : (queuedHere().some((q) => !q.response) ? 'Ctrl+Enter to send the queue now' : 'Esc to stop'));
 }
 $('#reply').addEventListener('input', () => { promptHist = null; busyHint(); });
 
