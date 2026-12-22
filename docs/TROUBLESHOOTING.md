@@ -28,8 +28,9 @@ Other causes:
 
 - Your proxy rewrites the `Host` header. It must pass the browser's host through (nginx:
   `proxy_set_header Host $http_host;`).
-- You changed `CHATLENS_HOST_PORT`: `http://127.0.0.1:<that port>` is refused until you add
-  `127.0.0.1:<that port>` to `CHATLENS_ALLOWED_HOSTS`. (Only port 4477 is allowed by default.)
+- You changed `CHATLENS_HOST_PORT` but start the container without the repository's `compose.yaml` (which passes
+  it in): set `CHATLENS_HOST_PORT` in the container's environment too, or add `127.0.0.1:<that port>` to
+  `CHATLENS_ALLOWED_HOSTS`.
 - The address has a port (`https://chatlens.example.com:8443`): `CHATLENS_PUBLIC_URL` must include it.
 
 ## The setup code is lost

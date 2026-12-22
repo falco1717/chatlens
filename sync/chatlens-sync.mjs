@@ -5,6 +5,9 @@
 //   node sync/chatlens-sync.mjs           run forever (started hidden at logon)
 //   node sync/chatlens-sync.mjs --once    one pass, then exit (for testing)
 //
+// Installed by Settings > PCs > Add a PC, it updates itself when the server's agent
+// files change (lib/agentupdate.mjs); a git working copy never does.
+//
 // Settings (environment variables win over the file):
 //   %LOCALAPPDATA%ChatLensconfig.json  {"host": "user@server", "remoteRoot": ..., "receiver": ..., "bridge": ...}
 //   CHATLENS_SYNC_HOST      SSH destination (required), e.g. me@my-server
@@ -25,7 +28,11 @@ import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp } from '../lib/desktop.mjs';
 import { claudeExe, onClaudeChoice, STANDALONE_CLAUDE, readModels, readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
 import { promptArgs, promptSession, answerPrompt, isReadOnly } from '../lib/prompts.mjs';
-import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
+import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf, anyLiveCli, stopAllCli } from '../lib/livecli.mjs';
+import { AgentUpdater, installedAgent, restartPlan, spawnReplacement, waitForPredecessor } from '../lib/agentupdate.mjs';
+
+// An update checks that a new agent loads before it swaps it in: it runs it with --selftest.
+if (process.argv.includes('--selftest')) { process.stdout.write('chatlens-agent-ok\n'); process.exit(0); }
 
 const HOME = os.homedir();
 const APP_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -63,6 +70,9 @@ const CFG = {
 };
 const LOG = path.join(STATE_DIR, 'sync.log');
 const LOCK = path.join(STATE_DIR, 'sync.lock');
+// The installer asks a running agent to stop (before re-pairing) by creating this file.
+const STOP = path.join(STATE_DIR, 'stop');
+const EXIT_RESTART = 5, EXIT_STOPPED = 6; // start-sync-hidden.vbs: 5 = start again now, 6 = stay stopped
 const ONCE = process.argv.includes('--once');
 fs.mkdirSync(STATE_DIR, { recursive: true });
 
@@ -75,6 +85,8 @@ function log(...a) {
   } catch { /* ignore */ }
 }
 onClaudeChoice((t) => log(t));
+// Only an agent the installer put in place updates itself (never a git working copy).
+const updater = new AgentUpdater({ appDir: APP_DIR, stateDir: STATE_DIR, server: CFG.server, token: CFG.token, enabled: installedAgent(APP_DIR, { cfg: FILE_CFG }), log });
 
 // ---- single instance ----
 function takeLock() {
@@ -238,6 +250,7 @@ async function liveSessions() {
 
 // ---- jobs: continue a chat in its own session, on this PC ----
 const jobsRunning = new Map(); // job id -> child process
+const jobsActive = new Set();  // every job being handled, small ones too (an update waits for them)
 // Each chat's Claude process can outlive a reply while background work it started runs
 // (up to 2 hours); the next message goes into it when it can (see lib/livecli.mjs).
 
@@ -530,10 +543,14 @@ async function runSession() {
   const remote = new Map(Object.entries(hello.files)); // rel -> size
   const sent = new Map(); // rel -> mtimeMs last pushed (side files)
   let desktopHash = '';
-  log(`connected to ${CFG.server || CFG.host}; remote has ${remote.size} files`);
+  // the agent version the server offers (over HTTPS): which files it is made of
+  const offered = hello.agent?.files ? Object.keys(hello.agent.files) : null;
+  log(`connected to ${CFG.server || CFG.host}; remote has ${remote.size} files${offered && updater.enabled ? `; agent version ${updater.mine(offered)}, server offers ${hello.agent.version}` : ''}`);
+  updater.connected();
   let lastStamp = 0, lastLive = '', lastLiveAt = 0;
 
   for (;;) {
+    if (fs.existsSync(STOP)) { ch.close(); return 'stop'; }
     const t0 = Date.now();
     const local = await scan();
     let bytes = 0, files = 0;
@@ -620,7 +637,13 @@ async function runSession() {
         }
         if (!answerPrompt(a.job, a.id, a.decision)) log('job', a.job, 'answer for a request that is no longer open:', a.id);
       }
-      for (const job of jr.jobs || []) runJob(ch, job).catch((e) => log('job', job.id, 'crashed:', e.message));
+      for (const job of jr.jobs || []) {
+        jobsActive.add(job.id);
+        runJob(ch, job).catch((e) => log('job', job.id, 'crashed:', e.message)).finally(() => jobsActive.delete(job.id));
+      }
+      // A newer agent on the server: take it once nothing has run here for a while (no job, no Claude process of ours).
+      const idle = !jobsRunning.size && !jobsActive.size && !anyLiveCli();
+      if (jr.agent && await updater.tick(jr.agent, idle)) { ch.close(); return 'restart'; }
     }
 
     if (files || Date.now() - lastStamp > 60000) {
@@ -641,24 +664,44 @@ async function main() {
     try { if (Date.now() - fs.statSync(full).mtimeMs > 7 * 24 * 3600e3) fs.rmSync(full, { recursive: true, force: true }); } catch { /* */ }
   }
   if (!CFG.host && !(CFG.server && CFG.token)) { log('No server configured: pair this PC from ChatLens (Settings > PCs), or set "host" in', path.join(STATE_DIR, 'config.json')); process.exitCode = 2; return; }
+  await waitForPredecessor(); // restarted after an update, without the launcher: let the old agent finish exiting
   if (!takeLock()) { log('another sync agent is running; exiting'); process.exitCode = 4; return; }
+  fs.rmSync(STOP, { force: true }); // a stop request meant for an agent that is gone
+  let restart = updater.onStart(); // an update the last run could not finish is undone here
   let backoff = 5000;
-  for (;;) {
+  while (!restart) {
     try {
-      await runSession();
+      const r = await runSession();
       if (ONCE) break;
+      if (r === 'restart') { restart = true; break; }
+      if (r === 'stop') { await stopForInstaller(); break; }
     } catch (e) {
       log('sync error:', e.message);
       if (e.fatal) { process.exitCode = 3; break; } // removed in Settings: stop for good
       if (ONCE) process.exitCode = 1;
       if (ONCE) break;
-      await new Promise((r) => setTimeout(r, backoff));
+      for (let t = 0; t < backoff && !fs.existsSync(STOP); t += 500) await new Promise((r) => setTimeout(r, 500));
       backoff = Math.min(backoff * 2, 300000);
       continue;
     }
     backoff = 5000;
   }
   try { if (Number(fs.readFileSync(LOCK, 'utf8')) === process.pid) fs.unlinkSync(LOCK); } catch { /* */ }
+  if (restart) {
+    // Under the Startup launcher, exiting is enough: it starts the new agent straight away.
+    if (restartPlan() === 'spawn') spawnReplacement();
+    log('restarting with the new agent');
+    process.exitCode = EXIT_RESTART;
+  }
+}
+
+// The installer is replacing this agent (re-pairing): stop what runs here and exit for good.
+async function stopForInstaller() {
+  log('stop requested (the agent is being reinstalled)');
+  for (const [id, p] of jobsRunning) { log('job', id, 'stopped: the agent is being reinstalled'); try { p.kill(); } catch { /* */ } }
+  await stopAllCli('the agent is being reinstalled');
+  fs.rmSync(STOP, { force: true });
+  process.exitCode = EXIT_STOPPED;
 }
 
 // Anything unexpected: write it to the log and exit; the launcher starts us again.

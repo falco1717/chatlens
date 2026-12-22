@@ -63,7 +63,7 @@ straight from its state folder, with no restart.
 
 | File | Where | Notes |
 |---|---|---|
-| The APK | `chatlens-data/app/state/downloads/chatlens.apk` | Served at `/downloads/chatlens.apk` to signed-in users (Settings → Notifications → Android app → **Download**). |
+| The APK | `chatlens-data/app/state/downloads/chatlens.apk` | Served at `/downloads/chatlens.apk` to signed-in users (Settings → Notifications → Android app → **Download**), and through 24-hour install links (**Copy install link**). |
 | Digital Asset Links | `chatlens-data/app/state/assetlinks.json` | Served at `/.well-known/assetlinks.json`, open without sign-in. It proves the app and the site belong together, which is what removes the address bar. |
 | Signing key | `~/.chatlens-android/chatlens.keystore` | Made on the first build (RSA 2048, valid about 27 years). |
 | Key password | `~/.chatlens-android/keystore.pass` | Random, made on the first build. |
@@ -79,13 +79,19 @@ Pass `--work-dir /home/you/.chatlens-android` to keep using the same key.
 
 1. On the phone, open ChatLens in Chrome and sign in.
 2. Open **Settings → Notifications** and press **Download** next to **Android app**.
+
+   Or, from a computer where you are signed in, press **Copy install link** there instead and send the link to
+   the phone (a message to yourself, a QR code...). It downloads the APK without signing in, for 24 hours; anyone
+   who has the link in that time can download the app (it still only works with your server and password).
+   Behind a login proxy (`CHATLENS_AUTH=proxy`), let `/downloads/link/*` through it
+   ([INSTALL.md, 6c](INSTALL.md#6c-behind-a-login-proxy-chatlens_authproxy)).
 3. Open the downloaded `ChatLens.apk`. Android asks to allow installs from Chrome (or your browser) the first
    time: allow it, go back, and install. Play Protect may warn about an app it doesn't know; the app is the one
    you just built.
 4. Open **ChatLens** from the app drawer. Sign in if asked. There should be no address bar; if there is, see
    [Troubleshooting](TROUBLESHOOTING.md#the-android-app-shows-an-address-bar).
 
-To install on someone else's phone, send them the APK file; it only works with your server and your password.
+To install on someone else's phone, send them the APK file or an install link; it only works with your server and your password.
 
 ## Notifications in the app
 

@@ -189,6 +189,7 @@ login:
 | `/.well-known/assetlinks.json` | The Android app opens without an address bar only if this is reachable. |
 | `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | Installing ChatLens as an app (browsers fetch the manifest without cookies). |
 | `/healthz` | Optional, for monitoring. It only says `ok`. |
+| `/downloads/link/*` | Optional: lets **Copy install link** (Android app) work on a phone that isn't signed in. ChatLens checks each link's signature and 24-hour expiry itself. |
 
 An Authelia example:
 
@@ -248,14 +249,20 @@ For each Windows PC:
 4. Keep Settings open: it says "✓ *PC name* is connected" when the PC checks in. Its chats appear in the list as
    they sync, within seconds for a small history and a few minutes for a large one.
 
-If the command shows `https://` with the wrong address or `http://`, your proxy isn't passing `Host` or
-`X-Forwarded-Proto` ([6b](#6b-your-own-reverse-proxy-traefik-nginx-)).
+The command uses `CHATLENS_PUBLIC_URL` when it is set. Without it, it is built from the address your browser
+used; if that shows the wrong address or `http://`, your proxy isn't passing `Host` or `X-Forwarded-Proto`
+([6b](#6b-your-own-reverse-proxy-traefik-nginx-)).
+
+**Running the command again** on a PC that already has the agent for this server re-pairs it in place: the
+running agent is stopped (it finishes cleanly when asked; an older one is stopped after 20 seconds), its files
+and access key are replaced, and the PC keeps its entry and synced chats in Settings → PCs. Use this to repair
+an agent or to give it a new key. Other settings in its `config.json` are kept.
 
 **What the command installs** (no administrator rights, nothing outside your user profile):
 
 | What | Where |
 |---|---|
-| The agent: `sync\chatlens-sync.mjs`, `sync\start-sync-hidden.vbs` and five files in `lib\` (downloaded from your server) | `%LOCALAPPDATA%\ChatLens\agent\` |
+| The agent: `sync\chatlens-sync.mjs`, `sync\start-sync-hidden.vbs` and six files in `lib\` (downloaded from your server) | `%LOCALAPPDATA%\ChatLens\agent\` |
 | Its settings: server address, PC id and access key | `%LOCALAPPDATA%\ChatLens\agent\config.json` |
 | Start at sign-in, hidden | Startup shortcut `ChatLens Agent` (`shell:startup`) running `wscript.exe ...\start-sync-hidden.vbs` |
 | Log (rotated at 5 MB to `sync.log.1`) | `%LOCALAPPDATA%\ChatLens\agent\sync.log` |
@@ -319,15 +326,26 @@ docker compose up -d --build
 Open pages reload by themselves when the new version starts. Your data, password and paired PCs are kept.
 Pairing codes that weren't used yet are not (make a new one).
 
-**PC agents** don't update themselves. A PC keeps the agent version it was installed with until it is
-re-installed, which is only needed when release notes say the agent changed. To re-install:
+**PC agents** update themselves. The server announces an agent version (a hash of the agent files it serves);
+an agent installed by **Add a PC** that sees a different version waits until it has had nothing to do for 10
+seconds (no reply running, no Claude process of its own still open), then:
 
-1. Settings → PCs → **Remove** the PC (wait about 10 seconds; its agent stops).
-2. **Add a PC** and run the new command on that PC. It re-downloads the agent from your updated server and
-   syncs the chats again.
+1. downloads the new files into `%LOCALAPPDATA%\ChatLens\agent\.update\` and checks each one against the hash
+   the server announced;
+2. checks that the new agent starts (`node chatlens-sync.mjs --selftest`);
+3. renames the files into place, all or none (the old ones wait in `.previous\` until the new agent has
+   connected once), and restarts; the Startup launcher starts the new version a second later.
 
-Running the command without removing the PC first adds a second entry, and the old agent keeps running until
-the next Windows sign-in.
+The log shows `updating the agent from <old> to <new>`, then `now running agent version <new>`. A failed try
+is logged and retried after 10 minutes, then 20, 40 and so on up to 12 hours (`update-state.json` beside the
+agent remembers this). A new version that crashes on three starts in a row, before it reaches the server, is
+replaced by the previous files again and not tried for a day. To keep an agent on its current files, add
+`"autoUpdate": false` to its `config.json`.
+
+Agents installed before self-updating existed (their folder has no `lib\agentupdate.mjs`) need the command run
+once more: **Add a PC** and run the new command on that PC. It re-pairs in place (see
+[step 9](#9-attach-your-pcs)). An agent run from a git working copy (the [SSH sync mode](#optional-ssh-sync-mode))
+never updates itself; update it with `git pull`.
 
 ## Backups
 
