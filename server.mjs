@@ -69,7 +69,7 @@ const index = new ChatIndex({ excludeProjectDirs: [encodeProject(WORKSPACE)], ro
 // A PC sent a chat the server didn't have yet (a new chat, or a newly added PC): list it within a second.
 if (pcs) pcs.onNewChat = () => index.changed();
 const mcp = buildChatTools(index);
-index.ensureFresh(true).then(() => console.log(`indexed ${index.sessions().length} chats`));
+index.ensureFresh(true).then(() => { const n = index.sessions().length; console.log(`indexed ${n} chat${n === 1 ? '' : 's'}`); });
 
 // ---------- ChatLens's own reply settings, per chat ----------
 // Model, effort and permissions chosen in ChatLens's reply box. Kept apart from the
@@ -1445,4 +1445,10 @@ const server = http.createServer((req, res) => {
     if (!res.headersSent) json(res, 500, { error: String(e.message || e) }); else res.end();
   });
 });
-auth.init().then(() => server.listen(PORT, HOST, () => console.log(`ChatLens on http://${HOST}:${PORT}${PUBLIC_URL ? ` (public address ${PUBLIC_URL})` : ''}`)));
+// In Docker the listening port is the container's own; the address to use on the host is CHATLENS_HOST_PORT.
+function listeningMessage() {
+  if (HOST_PORT) return `ChatLens listening on port ${PORT} inside the container (internal); on the Docker host open http://127.0.0.1:${HOST_PORT}${PUBLIC_URL ? `; public address ${PUBLIC_URL}` : ''}`;
+  return `ChatLens on http://${HOST}:${PORT}${PUBLIC_URL ? ` (public address ${PUBLIC_URL})` : ''}`;
+}
+if (/(^|\.)example\.(com|org|net)$/.test(publicHost)) console.warn(`WARNING: CHATLENS_PUBLIC_URL is still the placeholder ${PUBLIC_URL}. Set it to your own address in .env, or comment it out to try ChatLens at http://127.0.0.1:<port> first.`);
+auth.init().then(() => server.listen(PORT, HOST, () => console.log(listeningMessage())));
