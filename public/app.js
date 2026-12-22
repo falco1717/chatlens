@@ -2408,11 +2408,24 @@ $('#pcAdd').onclick = async () => {
   const r = await api('/api/pcs/pair', { method: 'POST' });
   $('#pcCmd').textContent = r.command;
   $('#pcPair').classList.remove('hidden');
+  pairWarning(r);
   $('#pcPairNote').textContent = `This code works once and expires at ${new Date(r.expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Keep this open: the new PC appears above when it connects.`;
   const now = await api('/api/pcs');
   pcKnown = new Set(now.pcs.map((x) => x.id));
   clearInterval(pcPoll); pcPoll = setInterval(() => { if ($('#settings').classList.contains('hidden')) { clearInterval(pcPoll); pcPoll = null; } else loadPcs(); }, 3000);
 };
+// The agent and its key travel over the command's address: warn unless it is https (or this computer, for testing).
+function pairWarning(r) {
+  let u = null; try { u = new URL(r.address || ''); } catch { /* shown as is */ }
+  const local = u && /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/i.test(u.hostname);
+  const bad = !u || (u.protocol !== 'https:' && !local);
+  $('#pcWarn').classList.toggle('hidden', !bad);
+  if (bad) $('#pcWarn').innerHTML = `<b>This command uses ${esc(r.address || 'an unknown address')}, which is not HTTPS.</b> `
+    + `The PC's access key and every chat would cross the network unencrypted, and the address may not be reachable from the PC. `
+    + (r.publicUrl ? '<code>CHATLENS_PUBLIC_URL</code> is set to this address: put HTTPS in front of ChatLens (a reverse proxy such as Caddy) and set it to the <code>https://</code> address'
+      : 'Put HTTPS in front of ChatLens (a reverse proxy such as Caddy) and set <code>CHATLENS_PUBLIC_URL</code> in the server\'s <code>.env</code> to that <code>https://</code> address')
+    + ', restart ChatLens and press Add a PC again.';
+}
 $('#pcCopy').onclick = async () => {
   try { await navigator.clipboard.writeText($('#pcCmd').textContent); $('#pcCopy').textContent = 'Copied'; }
   catch { const r = document.createRange(); r.selectNodeContents($('#pcCmd')); getSelection().removeAllRanges(); getSelection().addRange(r); $('#pcCopy').textContent = 'Selected'; }
