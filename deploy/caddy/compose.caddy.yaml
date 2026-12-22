@@ -11,7 +11,6 @@
 services:
   caddy:
     image: caddy:2
-    container_name: chatlens-caddy
     restart: unless-stopped
     depends_on:
       - chatlens

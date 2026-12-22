@@ -16,7 +16,6 @@
 services:
   chatlens:
     build: .
-    image: chatlens:latest
     restart: unless-stopped
     env_file:
       - path: .env
