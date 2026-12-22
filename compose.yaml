@@ -26,6 +26,8 @@ services:
     user: "${CHATLENS_UID:-1000}:${CHATLENS_GID:-1000}"
     environment:
       TZ: ${TZ:-UTC}
+      # so http://127.0.0.1:<host port> is answered (not refused as an unknown host name)
+      CHATLENS_HOST_PORT: ${CHATLENS_HOST_PORT:-4477}
     volumes:
       # Everything ChatLens keeps: its state (conversations, settings, the owner password hash,
       # paired PCs and their chat mirrors), Claude's home inside the container, and the

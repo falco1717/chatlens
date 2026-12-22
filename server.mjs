@@ -16,6 +16,7 @@ import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 import { PushService, handlePush } from './lib/push.mjs';
 import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
+import { DownloadLinks } from './lib/downloads.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CHATLENS_PORT || 4477);
@@ -28,12 +29,22 @@ const SERVER_NAME = process.env.CHATLENS_SERVER_NAME || (HOSTED ? 'the server' :
 const PUBLIC_URL = (process.env.CHATLENS_PUBLIC_URL || '').trim();
 let publicHost = '';
 try { if (PUBLIC_URL) publicHost = new URL(PUBLIC_URL).host.toLowerCase(); } catch { console.warn(`CHATLENS_PUBLIC_URL "${PUBLIC_URL}" is not a full URL like https://chatlens.example.com`); }
+// Docker publishes the port on the host as CHATLENS_HOST_PORT: http://127.0.0.1:<that port> works too.
+const HOST_PORT = Number(process.env.CHATLENS_HOST_PORT) || null;
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, publicHost,
+  ...(HOST_PORT ? [`127.0.0.1:${HOST_PORT}`, `localhost:${HOST_PORT}`] : []),
   ...(process.env.CHATLENS_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)].filter(Boolean));
+// The address to give out in commands and links: CHATLENS_PUBLIC_URL when set, else the one this request came to.
+function originOf(req) {
+  if (publicHost) return PUBLIC_URL.replace(/\/+$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim().toLowerCase();
+  return `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+}
 const WORKSPACE = process.env.CHATLENS_WORKSPACE || path.join(ROOT, 'workspace');
 const DATA = process.env.CHATLENS_DATA_DIR || path.join(ROOT, 'data');
 const CONV_FILE = path.join(DATA, 'conversations.json');
 const uploads = new Uploads(path.join(DATA, 'uploads'));
+const downloadLinks = new DownloadLinks(DATA);
 // The data folders are made on first start; a bind-mounted folder must belong to the container's user.
 try {
   for (const d of [WORKSPACE, DATA, ...(HOSTED ? [os.homedir()] : [])]) fs.mkdirSync(d, { recursive: true });
@@ -674,8 +685,7 @@ async function handle(req, res) {
   // PC agents (paired from Settings): token-authenticated, open past the sign-in (or the login proxy).
   if (p.startsWith('/agent/')) {
     if (!pcs) return json(res, 404, { error: 'not a hosted ChatLens' });
-    const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-    return pcs.handleAgent(req, res, url, { publicUrl: `${proto}://${req.headers.host}` });
+    return pcs.handleAgent(req, res, url, { publicUrl: originOf(req) });
   }
   // Digital Asset Links for the Android app (its signing key's fingerprint), when the file is in the data folder.
   if (req.method === 'GET' && p === '/.well-known/assetlinks.json') {
@@ -685,13 +695,16 @@ async function handle(req, res) {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
     return res.end(JSON.stringify(links));
   }
-  // The Android app's APK, when one has been built into the data folder.
-  if (req.method === 'GET' && p === '/downloads/chatlens.apk') {
+  // The Android app's APK, when one has been built into the data folder: signed in, or with an
+  // install link from Settings (open to anyone who has it, for 24 hours).
+  let dl;
+  if (req.method === 'GET' && (p === '/downloads/chatlens.apk' || (dl = p.match(/^\/downloads\/link\/([^/]+)\/ChatLens\.apk$/)))) {
+    if (dl && !downloadLinks.check('chatlens.apk', dl[1])) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end('This install link has expired. Make a new one in ChatLens: Settings > Notifications > Android app > Copy install link.'); }
     const f = path.join(DATA, 'downloads', 'chatlens.apk');
     let st = null;
     try { st = await fsp.stat(f); } catch { /* not built */ }
     if (!st?.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('The Android app has not been built yet.'); }
-    res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': st.size, 'Content-Disposition': 'attachment; filename="ChatLens.apk"', 'Cache-Control': 'no-cache' });
+    res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': st.size, 'Content-Disposition': 'attachment; filename="ChatLens.apk"', 'Cache-Control': dl ? 'no-store' : 'no-cache', 'Referrer-Policy': 'no-referrer' });
     return fs.createReadStream(f).pipe(res);
   }
   let im;
@@ -718,6 +731,12 @@ async function handle(req, res) {
   if (p === '/api/models') {
     if (req.method === 'POST') await refreshCatalog();
     return json(res, 200, { models: catalog?.models || null, main: mainModels(), claude_code_version: catalog?.version || null, at: catalog?.at || null });
+  }
+  // A 24-hour link to the APK that works without signing in (Settings > Notifications > Android app).
+  if (p === '/api/downloads/apk-link' && req.method === 'POST') {
+    if (!fs.existsSync(path.join(DATA, 'downloads', 'chatlens.apk'))) return json(res, 404, { error: 'The Android app has not been built yet (see docs/ANDROID.md).' });
+    const { token, expires } = downloadLinks.make('chatlens.apk');
+    return json(res, 200, { url: `${originOf(req)}/downloads/link/${token}/ChatLens.apk`, expires });
   }
   if (p === '/api/usage') {
     refreshLiveUsage();
@@ -758,9 +777,7 @@ async function handle(req, res) {
     if (!pcs) return json(res, 200, { hosted: false, pcs: [] });
     if (p === '/api/pcs/pair' && req.method === 'POST') {
       const { code, expires } = pcs.createPairing();
-      const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-      const base = `${proto}://${req.headers.host}`;
-      return json(res, 200, { code, expires, command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${base}/agent/install.ps1?code=${code}' | iex"` });
+      return json(res, 200, { code, expires, command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${originOf(req)}/agent/install.ps1?code=${code}' | iex"` });
     }
     const del = p.match(/^\/api\/pcs\/([a-f0-9]{12})$/);
     if (del && req.method === 'DELETE') return pcs.remove(del[1]) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' });

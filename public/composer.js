@@ -230,8 +230,10 @@ function openModelMenu() {
     + main.map((m, k) => item(m, k + 1)).join('')
     + `<div class="menuSep"></div>`
     + (hasEffort() ? `<button type="button" class="hasSub" data-sub="effort" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>Effort</b></span><span class="mVal">${esc(eff === 'ultracode' ? 'Max' : effortLabel(eff))}</span><svg class="mChev"><use href="#i-cz-right"/></svg></button>` : '')
-    + (more.length ? `<button type="button" class="hasSub" data-sub="more" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>More models</b></span><svg class="mChev"><use href="#i-cz-right"/></svg></button>` : ''),
+    + (more.length ? `<button type="button" class="hasSub" data-sub="more" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>More models</b></span><svg class="mChev"><use href="#i-cz-right"/></svg></button>` : '')
+    + `<div class="menuSep"></div><button type="button" class="menuRefresh" data-t="refresh" title="Ask the PC's Claude Code for its model list again"><span class="mText"><small>${state.modelsRefreshing ? 'Refreshing the model list…' : 'Refresh model list'}</small></span></button>`,
   (v) => pickModel(v.slice(2)), 'modelMenu alignRight');
+  cmenu.onToggle = (t) => { if (t === 'refresh') refreshModels(); };
   const open = (row) => (row.dataset.sub === 'effort' ? openEffortSub(row) : openMoreSub(row));
   el.querySelectorAll('.hasSub').forEach((row) => {
     row.onclick = () => (cmenu?.sub?.row === row && !cmenu.sub.narrow ? closeSubMenu() : open(row));
@@ -239,6 +241,21 @@ function openModelMenu() {
     row.onmouseenter = () => { if (!coarse && innerWidth >= 600 && cmenu?.sub?.row !== row) open(row); };
   });
   el.querySelectorAll('[data-v]').forEach((b) => (b.onmouseenter = () => { if (!coarse && innerWidth >= 600) closeSubMenu(); }));
+}
+// Refresh model list: the server asks the PC's Claude Code again (POST /api/models), then the menu is redrawn.
+async function refreshModels() {
+  if (state.modelsRefreshing) return;
+  state.modelsRefreshing = true;
+  const label = () => cmenu?.el.querySelector('[data-t="refresh"] small');
+  if (label()) label().textContent = 'Refreshing the model list…';
+  let note = '';
+  try {
+    const r = await api('/api/models', { method: 'POST' });
+    if (Array.isArray(r.models) && r.models.length) noteCatalog({ catalog: r.models, models: r.main });
+    else note = "The PC didn't answer; showing the list from before.";
+  } catch (e) { note = `Could not refresh: ${e.message}`; }
+  state.modelsRefreshing = false;
+  if (cmenu?.anchor === $('#modelBtn')) { closeChinMenu(); openModelMenu(); if (note && label()) label().textContent = note; }
 }
 function openMoreSub(row) {
   const cur = $('#replyModel').value;

@@ -115,8 +115,6 @@ always over HTTPS, and never publish port 4477 directly.
 
 - **The PC side is Windows only.** The agent installer is PowerShell, and the agent reads `%APPDATA%\Claude` and
   uses Windows tools. The server runs anywhere Docker does (or locally on the Windows PC).
-- **PC agents don't update themselves.** After a release that changes the agent, remove the PC in Settings and add
-  it again (see [INSTALL.md](docs/INSTALL.md#updating)).
 - **The desktop app keeps its own view of an open chat.** Messages relayed into it show live in its window, but
   arrive labelled as coming from another session, so Claude won't treat them as your approval. Turns sent with
   **Send as me** show in the desktop window only after the chat is reopened or the app restarts (ChatLens can

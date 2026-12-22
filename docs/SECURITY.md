@@ -21,6 +21,9 @@ Built-in protections, whatever the sign-in mode:
   that is never granted. Pictures (`/img/...`) refuse cross-site requests.
 - **PC paths are confined:** a PC can only write inside its own folder on the server, with a strict file-name
   pattern and no `..`.
+- **Agent updates are checked:** an agent only takes files whose SHA-256 matches the list the server sent it
+  over its authenticated connection, checks that the new agent starts, and swaps them in all at once. So a PC
+  runs the agent code your server serves, the same trust as the first install.
 
 ## Sign-in modes (`CHATLENS_AUTH`)
 
@@ -39,7 +42,8 @@ These answer without a session in `builtin` mode, and a login proxy must let the
 
 | Path | Why it is open | What it gives away |
 |---|---|---|
-| `/agent/*` | PC agents can't pass a login page; they use their own tokens. | `install.ps1` needs a valid pairing code; `files/*` serves only the agent's own source files (public in this repository); `claim` needs a valid pairing code; every other call needs a PC token. |
+| `/agent/*` | PC agents can't pass a login page; they use their own tokens. | `install.ps1` needs a valid pairing code; `files/*` serves only the agent's own source files (public in this repository); `claim` needs a valid pairing code (re-pairing in place also needs the PC's current key); every other call, including `release` (the agent version and file hashes agents update to), needs a PC token. |
+| `/downloads/link/*` | Install links for the Android app (Settings → Notifications → **Copy install link**), to open on a phone that isn't signed in. | The APK, to anyone holding a link, until it expires 24 hours after it was made. Links are signed (HMAC-SHA256 with a random key in `app/state/download-link.key`) and can't be made up or extended; deleting that file and restarting cancels every link. |
 | `/.well-known/assetlinks.json` | The Android app checks it to drop the address bar. | Your app's package id and signing-key fingerprint. |
 | `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | Installing ChatLens as an app. | The app's name and icons. |
 | `/healthz` | Health checks. | The word `ok`. |

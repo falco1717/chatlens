@@ -2410,6 +2410,19 @@ $('#pcCopy').onclick = async () => {
   setTimeout(() => ($('#pcCopy').textContent = 'Copy'), 1500);
 };
 document.querySelectorAll('.openSettings').forEach((b) => b.addEventListener('click', () => { $('#pcPair').classList.add('hidden'); loadPcs(); }));
+// Android app → Copy install link: a 24-hour download link that works without signing in (to open on a phone).
+$('#apkLink').onclick = async () => {
+  const b = $('#apkLink'), note = $('#apkLinkNote');
+  let r;
+  try { r = await api('/api/downloads/apk-link', { method: 'POST' }); } catch (e) { note.textContent = e.message; note.classList.remove('hidden'); return; }
+  const until = new Date(r.expires).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  let copied = true;
+  try { await navigator.clipboard.writeText(r.url); } catch { copied = false; }
+  note.innerHTML = `${copied ? 'Copied. ' : ''}Anyone with this link can download the app until ${esc(until)}, without signing in. Open it on the phone:<br><code>${esc(r.url)}</code>`;
+  note.classList.remove('hidden');
+  b.textContent = copied ? 'Copied' : 'Copy install link';
+  setTimeout(() => (b.textContent = 'Copy install link'), 1500);
+};
 
 // ---------------- Claude's questions and next-step buttons ----------------
 // AskUserQuestion and the desktop app's next-step box (wrap_up) are drawn as
