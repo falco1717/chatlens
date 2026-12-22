@@ -175,7 +175,8 @@ $('#permReset').addEventListener('click', () => {
 });
 
 // ---------------- model and effort ----------------
-// The desktop app's menu: four models (1-4), then Effort › and More models › as menus beside it.
+// The desktop app's menu: the main models (1-n), then Effort › and More models › as menus beside it.
+// Built from Claude Code's own list when the server has it; this built-in list until then.
 const MODEL_MAIN = [
   { id: 'claude-opus-5-5', name: 'Opus 5.5' }, { id: 'claude-fable-5-2', name: 'Fable 5.2' },
   { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' }, { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
@@ -189,7 +190,29 @@ const EFFORT_LEVELS = [
 ];
 const EFFORT_HEAD = 'Higher effort means more thorough responses, but takes longer and uses your limits faster.';
 const effortLabel = (v) => (v === 'ultracode' ? 'Ultracode' : EFFORT_LEVELS.find((x) => x.v === v)?.label || '');
-const modelName = (id) => [...MODEL_MAIN, ...MODEL_MORE].find((m) => m.id === id)?.name || modelLabel(id || '');
+// Main = Claude Code's aliases (opus, fable, sonnet, haiku...) in its order; More = the rest, each model once.
+// A model is kept as its full id ("claude-opus-5-6"), so a chat stays on it when an alias moves on.
+function modelLists() {
+  const cat = state.catalog;
+  if (!cat?.length) return { main: MODEL_MAIN, more: MODEL_MORE };
+  const seen = new Set(), main = [], more = [];
+  const add = (list, m) => { const k = modelKey(m.resolvedModel); if (m.value === 'default' || seen.has(k)) return; seen.add(k); list.push({ id: m.resolvedModel, name: m.displayName || modelLabel(m.resolvedModel) }); };
+  for (const m of cat) if (!m.value.startsWith('claude-')) add(main, m);
+  for (const m of cat) add(more, m);
+  return main.length ? { main, more } : { main: more.slice(0, 4), more: more.slice(4) };
+}
+// The full id a saved value stands for ("opus" → the model it means now); ids Claude Code doesn't list stay as they are.
+const modelIdOf = (id) => { const e = catalogEntry(id); return e ? e.resolvedModel : id; };
+const sameModel = (a, b) => !!a && !!b && modelKey(modelIdOf(a)) === modelKey(modelIdOf(b));
+const modelName = (id) => {
+  const e = catalogEntry(id);
+  if (e) return e.value === 'default' ? modelLabel(e.resolvedModel) : e.displayName || modelLabel(e.resolvedModel);
+  return [...MODEL_MAIN, ...MODEL_MORE].find((m) => m.id === id)?.name || modelLabel(id || '');
+};
+// What the chosen model can do (unknown models: everything, as before).
+const curModelInfo = () => catalogEntry($('#replyModel').value);
+const effortLevels = () => { const e = curModelInfo(); return e ? EFFORT_LEVELS.filter((x) => e.supportedEffortLevels?.includes(x.v)) : EFFORT_LEVELS; };
+const hasEffort = () => { const e = curModelInfo(); return !e || (e.supportsEffort && e.supportedEffortLevels?.length > 0); };
 const checkSvg = '<svg class="mCheck"><use href="#i-cz-check"/></svg>';
 function pickModel(id) { setSel($('#replyModel'), id, modelName(id)); $('#replyModel').dispatchEvent(new Event('change')); }
 function pickEffort(v) { setSel($('#replyEffort'), v, effortLabel(v)); $('#replyEffort').dispatchEvent(new Event('change')); }
@@ -197,15 +220,17 @@ function openModelMenu() {
   if (!composerShown()) return;
   if (cmenu?.anchor === $('#modelBtn')) return closeChinMenu(true);
   const cur = $('#replyModel').value, eff = $('#replyEffort').value;
-  const known = [...MODEL_MAIN, ...MODEL_MORE].some((m) => m.id === cur);
+  const { main, more } = modelLists();
+  const known = [...main, ...more].some((m) => sameModel(m.id, cur));
   // the selected model shows a check where the others show their number
-  const item = (m, k) => `<button type="button" role="menuitemradio" aria-checked="${m.id === cur}" data-v="m:${esc(m.id)}" ${k ? `data-key="${k}"` : ''}>
-      <span class="mText"><b>${esc(m.name)}</b></span>${m.id === cur ? checkSvg : k > 1 ? `<span class="mNum">${k}</span>` : ''}</button>`;
-  const el = openChinMenu($('#modelBtn'), (cur && !known ? item({ id: cur, name: modelName(cur) }, 0) : '')
-    + MODEL_MAIN.map((m, k) => item(m, k + 1)).join('')
+  const item = (m, k) => `<button type="button" role="menuitemradio" aria-checked="${sameModel(m.id, cur)}" data-v="m:${esc(m.id)}" ${k ? `data-key="${k}"` : ''}>
+      <span class="mText"><b>${esc(m.name)}</b></span>${sameModel(m.id, cur) ? checkSvg : k > 1 ? `<span class="mNum">${k}</span>` : ''}</button>`;
+  // a model Claude Code no longer lists stays shown (as its id) at the top
+  const el = openChinMenu($('#modelBtn'), (cur && !known ? item({ id: cur, name: state.catalog?.length ? cur : modelName(cur) }, 0) : '')
+    + main.map((m, k) => item(m, k + 1)).join('')
     + `<div class="menuSep"></div>`
-    + `<button type="button" class="hasSub" data-sub="effort" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>Effort</b></span><span class="mVal">${esc(eff === 'ultracode' ? 'Max' : effortLabel(eff))}</span><svg class="mChev"><use href="#i-cz-right"/></svg></button>`
-    + `<button type="button" class="hasSub" data-sub="more" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>More models</b></span><svg class="mChev"><use href="#i-cz-right"/></svg></button>`,
+    + (hasEffort() ? `<button type="button" class="hasSub" data-sub="effort" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>Effort</b></span><span class="mVal">${esc(eff === 'ultracode' ? 'Max' : effortLabel(eff))}</span><svg class="mChev"><use href="#i-cz-right"/></svg></button>` : '')
+    + (more.length ? `<button type="button" class="hasSub" data-sub="more" aria-haspopup="menu" aria-expanded="false"><span class="mText"><b>More models</b></span><svg class="mChev"><use href="#i-cz-right"/></svg></button>` : ''),
   (v) => pickModel(v.slice(2)), 'modelMenu alignRight');
   const open = (row) => (row.dataset.sub === 'effort' ? openEffortSub(row) : openMoreSub(row));
   el.querySelectorAll('.hasSub').forEach((row) => {
@@ -217,20 +242,22 @@ function openModelMenu() {
 }
 function openMoreSub(row) {
   const cur = $('#replyModel').value;
-  const el = openSubMenu(row, MODEL_MORE.map((m) => `<button type="button" role="menuitemradio" aria-checked="${m.id === cur}" data-v="${esc(m.id)}"><span class="mText"><b>${esc(m.name)}</b></span>${m.id === cur ? checkSvg : ''}</button>`).join(''), pickModel);
+  const el = openSubMenu(row, modelLists().more.map((m) => `<button type="button" role="menuitemradio" aria-checked="${sameModel(m.id, cur)}" data-v="${esc(m.id)}"><span class="mText"><b>${esc(m.name)}</b></span>${sameModel(m.id, cur) ? checkSvg : ''}</button>`).join(''), pickModel);
   el?.classList.add('moreSub');
 }
 function effortSubHTML() {
   const eff = $('#replyEffort').value, ultra = eff === 'ultracode';
   const level = ultra ? 'max' : eff;
-  const b = $('#replyFast');
+  const b = $('#replyFast'), info = curModelInfo(), levels = effortLevels();
+  // only the levels this model has; Ultracode needs Max; Fast mode only on models that have it
+  const fastShown = b && (!info || info.supportsFastMode);
   return `<div class="menuDesc">${esc(EFFORT_HEAD)}</div>`
-    + EFFORT_LEVELS.map((x, k) => `<button type="button" role="menuitemradio" aria-checked="${x.v === level}" data-v="${x.v}" data-key="${k + 1}">
+    + levels.map((x, k) => `<button type="button" role="menuitemradio" aria-checked="${x.v === level}" data-v="${x.v}" data-key="${k + 1}">
       <span class="mText row"><b>${esc(x.label)}</b>${x.badge ? `<span class="mBadge">${esc(x.badge)}</span>` : ''}${x.warn ? `<span class="mBadge warn"><svg><use href="#i-cz-warn"/></svg>${esc(x.warn)}</span>` : ''}</span>${x.v === level ? checkSvg : ''}</button>`).join('')
-    + `<div class="menuSep"></div>`
-    + `<button type="button" role="menuitemcheckbox" aria-checked="${ultra}" data-t="ultracode" title="Max effort, and Claude runs substantive work as multi-agent workflows, which can use much more of your usage. For this chat in ChatLens.">
-      <span class="mText"><b>Ultracode</b><small>Big coding tasks. Claude plans and runs the workflow.</small></span><span class="mSwitch"></span></button>`
-    + (b ? `<button type="button" role="menuitemcheckbox" aria-checked="${fastIsOn()}" data-t="fast" ${b.disabled ? 'disabled' : ''} title="${esc(b.title || '')}">
+    + (levels.some((x) => x.v === 'max') || fastShown ? `<div class="menuSep"></div>` : '')
+    + (!levels.some((x) => x.v === 'max') ? '' : `<button type="button" role="menuitemcheckbox" aria-checked="${ultra}" data-t="ultracode" title="Max effort, and Claude runs substantive work as multi-agent workflows, which can use much more of your usage. For this chat in ChatLens.">
+      <span class="mText"><b>Ultracode</b><small>Big coding tasks. Claude plans and runs the workflow.</small></span><span class="mSwitch"></span></button>`)
+    + (fastShown ? `<button type="button" role="menuitemcheckbox" aria-checked="${fastIsOn()}" data-t="fast" ${b.disabled ? 'disabled' : ''} title="${esc(b.title || '')}">
       <span class="mText"><b>Fast mode</b><small>${esc(b.disabled ? (fastBlocked() || "Not available for this model") : 'Faster output, charged at a higher rate. Ctrl+Alt+F')}</small></span><span class="mSwitch"></span></button>` : '');
 }
 function openEffortSub(row) {
@@ -275,7 +302,7 @@ function syncComposerControls() {
   $('#permReset').title = `Back to ${PERM_MODES.find((x) => x.v === PERM_DEFAULT).label}`;
   const name = modelName($('#replyModel').value);
   const mb = $('#modelBtn');
-  mb.innerHTML = `<span>${esc(name)}</span>${fastIsOn() ? '<span class="mFast">Fast</span>' : ''}<span class="mEff">${esc(effortLabel($('#replyEffort').value))}</span>`;
+  mb.innerHTML = `<span>${esc(name)}</span>${fastIsOn() ? '<span class="mFast">Fast</span>' : ''}${hasEffort() ? `<span class="mEff">${esc(effortLabel($('#replyEffort').value))}</span>` : ''}`;
   mb.setAttribute('aria-label', `Model: ${name}, effort ${effortLabel($('#replyEffort').value)}`);
   if (typeof renderUsage === 'function') renderUsage();
 }

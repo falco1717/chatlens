@@ -137,6 +137,46 @@ async function pcJob(job) {
   await runOnPc({ id: crypto.randomUUID(), ...job }, { onLine: (o) => { if (o.type === 'chatlens_job_result') got = o; }, onStatus: () => {} });
   return got || { ok: false, detail: 'The PC did not answer.' };
 }
+// ---------- the models Claude Code offers (its own list, so new models show up without a ChatLens update) ----------
+const CATALOG_FILE = path.join(DATA, 'models.json');
+let catalog = null; // { models: [...], version, at }
+try { catalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8')); } catch { catalog = null; }
+const MODEL_ID = /^[\w.\-[\]]{1,80}$/;
+// Only the fields the model menu uses, checked (the list may come from a paired PC).
+function cleanModel(m) {
+  if (!m || !MODEL_ID.test(m.value || '') || !MODEL_ID.test(m.resolvedModel || m.value)) return null;
+  const str = (v) => (typeof v === 'string' ? v.slice(0, 200) : undefined);
+  return { value: m.value, resolvedModel: m.resolvedModel || m.value, displayName: str(m.displayName) || m.value, description: str(m.description),
+    supportsEffort: m.supportsEffort === true, supportedEffortLevels: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((x) => /^[a-z]{1,12}$/.test(x)) : [],
+    supportsFastMode: m.supportsFastMode === true, supportsAutoMode: m.supportsAutoMode === true };
+}
+let catalogFetch = null, catalogTried = 0;
+function refreshCatalog() {
+  if (catalogFetch) return catalogFetch;
+  catalogTried = Date.now();
+  catalogFetch = pcJob({ kind: 'models', pcId: 'default' })
+    .then((r) => {
+      const models = r?.ok && Array.isArray(r.models) ? r.models.map(cleanModel).filter(Boolean) : [];
+      if (!models.length) return console.log('Model list from Claude Code not available:', r?.detail || 'empty');
+      catalog = { models, version: typeof r.claude_code_version === 'string' ? r.claude_code_version.slice(0, 40) : null, at: new Date().toISOString() };
+      fs.writeFile(CATALOG_FILE, JSON.stringify(catalog), () => {});
+    }, () => {})
+    .finally(() => { catalogFetch = null; });
+  return catalogFetch;
+}
+setTimeout(refreshCatalog, 3000).unref();
+setInterval(refreshCatalog, 6 * 3600e3).unref();
+// A reply started by a different Claude Code version than the list came from: ask again (at most every 10 minutes).
+function noteClaudeVersion(v) {
+  if (typeof v === 'string' && v && catalog?.version && v !== catalog.version && Date.now() - catalogTried > 600e3) refreshCatalog();
+}
+// The main models (Claude Code's aliases: opus, fable, sonnet, haiku...) for the assistant's picker; the built-in list until known.
+function mainModels() {
+  const seen = new Set(), out = [];
+  for (const m of catalog?.models || []) if (m.value !== 'default' && !m.value.startsWith('claude-') && !seen.has(m.resolvedModel)) { seen.add(m.resolvedModel); out.push({ id: m.resolvedModel, label: m.displayName }); }
+  return out.length ? out : MODELS;
+}
+const knownModel = (id) => typeof id === 'string' && MODEL_ID.test(id) && (MODELS.some((x) => x.id === id) || !!catalog?.models.some((m) => m.value === id || m.resolvedModel === id));
 const gitCache = new Map(); // pc|folder|what -> { at, p } so the header and pane don't run git on every look
 let usageFetch = null, usageFetchedAt = 0;
 function refreshLiveUsage() {
@@ -634,7 +674,12 @@ async function handle(req, res) {
     const pcList = pcs ? pcs.list().map(({ id, name, kind, lastSync }) => ({ id, name, kind, lastSync })) : [{ id: 'local', name: os.hostname(), kind: 'local' }];
     const newest = pcList.filter((x) => x.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync))[0];
     if (pcs && newest) sync = { at: newest.lastSync, from: newest.name };
-    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: MODELS, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
+    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: mainModels(), catalog: catalog?.models || null, claude_code_version: catalog?.version || null, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
+  }
+  // Claude Code's model list (POST asks the PC again now).
+  if (p === '/api/models') {
+    if (req.method === 'POST') await refreshCatalog();
+    return json(res, 200, { models: catalog?.models || null, main: mainModels(), claude_code_version: catalog?.version || null, at: catalog?.at || null });
   }
   if (p === '/api/usage') {
     refreshLiveUsage();
@@ -1009,7 +1054,7 @@ async function handle(req, res) {
     const body = await readBody(req);
     const question = String(body.question || '').trim().slice(0, 20000);
     if (!question) return json(res, 400, { error: 'Ask a question after /btw.' });
-    const model = MODELS.some((x) => x.id === body.model) ? body.model : undefined;
+    const model = knownModel(body.model) ? body.model : undefined;
     try {
       const r = await pcJob({ kind: 'btw', sessionId: s.id, cwd: s.cwd, question, model, pcId: s.pc || 'default' });
       return json(res, r.ok ? 200 : 409, r.ok ? { ok: true, text: r.text } : { error: r.detail });
@@ -1262,7 +1307,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       };
       const waitMore = () => t.steered.length - (t.steerFailed || 0) > Math.max(0, t.taken - 1); // a message sent into the reply isn't answered yet
       const { code, stderr, relayed } = await runOnPc(job,
-        { waitMore, onLine: (o) => { if (o.type === 'chatlens_taken') { if (++t.taken > 1) record('steer_taken', { n: t.taken - 1 }); } else if (o.type === 'chatlens_steer_failed') t.steerFailed = (t.steerFailed || 0) + 1; else if (o.type === 'chatlens_bg_stopped') record('notice', { text: bgStoppedText(o) }); else if (o.type === 'chatlens_permission_request' || o.type === 'chatlens_permission_closed') onPrompt(o); else if (o.type === 'system' && o.subtype === 'status' && o.permissionMode) record('mode', { mode: o.permissionMode }); else if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'result') noteWindows(o.modelUsage); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
+        { waitMore, onLine: (o) => { if (o.type === 'chatlens_taken') { if (++t.taken > 1) record('steer_taken', { n: t.taken - 1 }); } else if (o.type === 'chatlens_steer_failed') t.steerFailed = (t.steerFailed || 0) + 1; else if (o.type === 'chatlens_bg_stopped') record('notice', { text: bgStoppedText(o) }); else if (o.type === 'chatlens_permission_request' || o.type === 'chatlens_permission_closed') onPrompt(o); else if (o.type === 'system' && o.subtype === 'status' && o.permissionMode) record('mode', { mode: o.permissionMode }); else if (o.type === 'chatlens_relay') { relay = o; record('relay', o); } else if (o.type === 'chatlens_files_restored') record('status', { text: o.ok ? 'Files put back the way they were at that message.' : 'Could not put files back: ' + (o.detail || 'unknown error') }); else { if (o.type === 'rate_limit_event') noteUsage(o.rate_limit_info); if (o.type === 'result') noteWindows(o.modelUsage); if (o.type === 'system' && o.subtype === 'init') { noteCommands(o); noteClaudeVersion(o.claude_code_version); if (body.fast === true) { noteFast(o); record('fast', { state: o.fast_mode_state || null, reason: o.fast_mode_disabled_reason || null }); } } handle(o); } }, onStatus: (text) => record('status', { text }), signal: abort.signal },
       );
       if (relayed) {
         // Handed to the chat open in the desktop app; its reply arrives through the transcript.
@@ -1299,7 +1344,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       await runTurn({
         index, mcp, prompt: lensPrompt, sessionId: c.sdkSessionId, mode: c.mode,
         focusId: c.mode === 'lens' ? (body.focus_id || null) : null,
-        cwd: c.cwd, workspace: WORKSPACE, model: body.model, effort: body.effort, fullTools, authToken: savedToken(), abort, emit: record,
+        cwd: c.cwd, workspace: WORKSPACE, model: MODEL_ID.test(body.model || '') ? body.model : undefined, effort: body.effort, fullTools, authToken: savedToken(), abort, emit: record,
       });
     }
   } catch (e) {

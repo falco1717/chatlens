@@ -2202,9 +2202,24 @@ function maybeReload() {
 }
 setInterval(maybeReload, 5000);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') api('/api/status').then((s) => checkBuild(s.build)).catch(() => {});
+  if (document.visibilityState === 'visible') api('/api/status').then((s) => { checkBuild(s.build); noteCatalog(s); }).catch(() => {});
 });
 
+// Claude Code's model list: the composer's model menu and the assistant's picker follow it.
+// Until the server has it (it asks the PC at startup) the built-in list is used; look again shortly.
+function noteCatalog(s) {
+  if (Array.isArray(s?.catalog) && s.catalog.length) state.catalog = s.catalog;
+  else if (!state.catalogRetry) state.catalogRetry = setTimeout(() => { state.catalogRetry = null; api('/api/status').then((x) => { if (x.catalog?.length) noteCatalog(x); }).catch(() => {}); }, 20000);
+  // the assistant's picker: the main models, keeping what's picked
+  if (Array.isArray(s?.models) && $('#model').options.length && JSON.stringify(s.models) !== state.mainModels) {
+    state.mainModels = JSON.stringify(s.models);
+    const cur = $('#model').value;
+    $('#model').innerHTML = s.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+    setSel($('#model'), cur, modelLabel(cur));
+  }
+  if (typeof syncComposerControls === 'function') syncComposerControls();
+  if (typeof drawFast === 'function' && $('#replyModel').options.length) drawFast();
+}
 async function pollStatus() {
   try {
     const s = await api('/api/status');
@@ -2217,11 +2232,13 @@ async function pollStatus() {
       sel.innerHTML = '<option value="">All PCs</option>' + s.pcs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
       sel.value = cur; sel.classList.toggle('hidden', s.pcs.length < 2);
     }
+    noteCatalog(s);
     if (!$('#model').options.length) {
-      $('#model').innerHTML = s.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join('');
+      $('#model').innerHTML = s.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
       $('#replyModel').innerHTML = $('#model').innerHTML;
+      state.mainModels = JSON.stringify(s.models);
       applyChatSettings();
-      $('#model').value = ls.get('model', 'claude-opus-5-5');
+      setSel($('#model'), ls.get('model', s.models[0]?.id || 'claude-opus-5-5'), modelLabel(ls.get('model', '')));
       $('#effort').value = ls.get('effort', 'high');
       $('#fullTools').checked = ls.get('fullTools', true);
       $('#fullTools').addEventListener('change', () => ls.set('fullTools', $('#fullTools').checked));
@@ -3040,6 +3057,14 @@ const PERM_LABEL = { default: 'Manual', acceptEdits: 'Accept edits', plan: 'Plan
 // Values older ChatLens builds used.
 const PERM_OLD = { 'Plan mode': 'plan', 'Read only': 'default', readOnly: 'default' };
 const modelLabel = (m) => String(m).replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+)(?:-\d{8})?$/, ' $1.$2').replace(/^\w/, (x) => x.toUpperCase());
+// Claude Code's own model list (state.catalog, from /api/status). A saved id matches its entry by alias or by
+// model id, with or without a date ("claude-haiku-4-5" is "claude-haiku-4-5-20251001").
+const modelKey = (id) => String(id || '').replace(/-\d{8}$/, '');
+function catalogEntry(id) {
+  const cat = state.catalog;
+  if (!id || !cat?.length) return null;
+  return cat.find((m) => m.value === id && m.value !== 'default') || cat.find((m) => modelKey(m.resolvedModel) === modelKey(id)) || (id === 'default' ? cat.find((m) => m.value === 'default') : null) || null;
+}
 function setSel(sel, v, label) {
   if (v == null || v === '') return;
   if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(label || v, v));
@@ -3095,7 +3120,7 @@ const FAST_WHY = {
   not_first_party: 'Fast mode is only available when using the Anthropic API directly', disabled_by_env: 'Fast mode is not available',
   unknown: 'Fast mode is currently unavailable',
 };
-const fastModel = (m) => /opus-(4-8|5)|^opus(\[1m\])?$/i.test(String(m || ''));
+const fastModel = (m) => { const e = catalogEntry(m); return e ? !!e.supportsFastMode : /opus-(4-8|5)|^opus(\[1m\])?$/i.test(String(m || '')); };
 // Why the PC's Claude login can't use Fast mode (from its last answer), or null.
 const fastBlocked = () => (state.fastInfo?.state === 'off' && FAST_WHY[state.fastInfo.reason]) || null;
 const fastOn = () => !!state.fastPicked && fastModel($('#replyModel').value) && !fastBlocked();
