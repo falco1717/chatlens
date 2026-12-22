@@ -17,7 +17,6 @@ services:
   chatlens:
     build: .
     image: chatlens:latest
-    container_name: chatlens
     restart: unless-stopped
     env_file:
       - path: .env
