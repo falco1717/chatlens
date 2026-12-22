@@ -58,6 +58,8 @@ const CFG = {
   bridge: process.env.CHATLENS_SYNC_BRIDGE || FILE_CFG.bridge || '/opt/chatlens/bridge',
   // Claude Code: a path set on purpose ("claude" in the config file, or CHATLENS_CLAUDE); otherwise the newest on this PC.
   claude: customClaude(process.env.CHATLENS_CLAUDE || FILE_CFG.claude),
+  // This PC's name in ChatLens: the installer prints the same one (CHATLENS_AGENT_NAME, kept as "name", is for testing).
+  name: String(process.env.CHATLENS_AGENT_NAME || FILE_CFG.name || os.hostname()).slice(0, 64),
   sessions: path.join(HOME, '.claude', 'sessions'),
   projects: path.join(HOME, '.claude', 'projects'),
   desktop: path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'Claude', 'claude-code-sessions'),
@@ -618,7 +620,7 @@ async function runSession() {
     sweepForDesktop(live);
     const liveKey = JSON.stringify(live);
     if (liveKey !== lastLive || Date.now() - lastLiveAt > 20000) {
-      const r = await ch.request({ op: 'put', path: 'live.json' }, Buffer.from(JSON.stringify({ at: new Date().toISOString(), from: os.hostname(), sessions: live })));
+      const r = await ch.request({ op: 'put', path: 'live.json' }, Buffer.from(JSON.stringify({ at: new Date().toISOString(), from: CFG.name, sessions: live })));
       if (r.ok) { lastLive = liveKey; lastLiveAt = Date.now(); }
     }
 
@@ -647,7 +649,7 @@ async function runSession() {
     }
 
     if (files || Date.now() - lastStamp > 60000) {
-      await ch.request({ op: 'stamp', data: { at: new Date().toISOString(), from: os.hostname(), files: local.size, changed: files, bytes } });
+      await ch.request({ op: 'stamp', data: { at: new Date().toISOString(), from: CFG.name, files: local.size, changed: files, bytes } });
       lastStamp = Date.now();
     }
     if (files > 1 || bytes > 1e6) log(`pushed ${files} files, ${(bytes / 1e6).toFixed(2)} MB in ${Date.now() - t0} ms`);
