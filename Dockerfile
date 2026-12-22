@@ -16,7 +16,12 @@ COPY public ./public
 # served to PCs while they pair (Settings > PCs > Add a PC)
 COPY sync ./sync
 
+# Everything ChatLens keeps lives under /data (mount one folder there; see compose.yaml).
+# Missing subfolders are made on first start.
+RUN mkdir -p /data && chown node:node /data
+
 # uid 1000 (the usual first user on the host), so bind-mounted data stays writable.
+# compose.yaml can run it as another uid (CHATLENS_UID/CHATLENS_GID).
 USER node
 ENV NODE_ENV=production \
     CHATLENS_HOSTED=1 \
@@ -30,4 +35,7 @@ ENV NODE_ENV=production \
     CHATLENS_WORKSPACE=/data/app/workspace \
     HOME=/data/app/home
 EXPOSE 4477
+# /healthz answers "ok" without signing in and says nothing else.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD curl -fsS "http://127.0.0.1:${CHATLENS_PORT}/healthz" >/dev/null || exit 1
 CMD ["node", "server.mjs"]

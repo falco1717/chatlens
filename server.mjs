@@ -1,5 +1,5 @@
 // ChatLens: local web UI over every Claude chat on this computer, with a Claude
-// agent that can search and read them. Binds to 127.0.0.1 only.
+// agent that can search and read them. Binds to 127.0.0.1 unless hosted (see lib/auth.mjs for sign-in).
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -15,22 +15,38 @@ import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 import { PushService, handlePush } from './lib/push.mjs';
+import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CHATLENS_PORT || 4477);
-// Locally: loopback only. In the container: 0.0.0.0 behind Traefik + Authelia.
+// Locally: loopback only. In the container: 0.0.0.0, with its own sign-in or behind a login proxy.
 const HOST = process.env.CHATLENS_HOST || '127.0.0.1';
 const HOSTED = process.env.CHATLENS_HOSTED === '1';
 // Shown in messages; the PC's own name comes from its sync agent.
 const SERVER_NAME = process.env.CHATLENS_SERVER_NAME || (HOSTED ? 'the server' : os.hostname());
-const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`,
-  ...(process.env.CHATLENS_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)]);
+// The public address (https://chatlens.example.com) and/or a list of host names this server answers to.
+const PUBLIC_URL = (process.env.CHATLENS_PUBLIC_URL || '').trim();
+let publicHost = '';
+try { if (PUBLIC_URL) publicHost = new URL(PUBLIC_URL).host.toLowerCase(); } catch { console.warn(`CHATLENS_PUBLIC_URL "${PUBLIC_URL}" is not a full URL like https://chatlens.example.com`); }
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, publicHost,
+  ...(process.env.CHATLENS_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)].filter(Boolean));
 const WORKSPACE = process.env.CHATLENS_WORKSPACE || path.join(ROOT, 'workspace');
 const DATA = process.env.CHATLENS_DATA_DIR || path.join(ROOT, 'data');
 const CONV_FILE = path.join(DATA, 'conversations.json');
 const uploads = new Uploads(path.join(DATA, 'uploads'));
-fs.mkdirSync(WORKSPACE, { recursive: true });
-fs.mkdirSync(DATA, { recursive: true });
+// The data folders are made on first start; a bind-mounted folder must belong to the container's user.
+try {
+  for (const d of [WORKSPACE, DATA, ...(HOSTED ? [os.homedir()] : [])]) fs.mkdirSync(d, { recursive: true });
+  fs.accessSync(DATA, fs.constants.W_OK);
+} catch (e) {
+  const uid = process.getuid?.() ?? '';
+  console.error(`ChatLens cannot write its data folder (${e.code || e.message}: ${e.path || DATA}).`);
+  if (HOSTED && uid !== '') console.error(`The folder mounted at /data must belong to uid ${uid}. On the Docker host run:  sudo chown -R ${uid}:${process.getgid?.()} ./chatlens-data   (or set CHATLENS_UID/CHATLENS_GID in .env to your own ids)`);
+  process.exit(1);
+}
+const AUTH = authMode({ hosted: HOSTED, host: HOST });
+const auth = new Auth({ dataDir: DATA, mode: AUTH, publicUrl: PUBLIC_URL || null });
+if (AUTH === 'none' && !/^(127\.|::1$|localhost$)/.test(HOST)) console.warn(`WARNING: CHATLENS_AUTH=none while listening on ${HOST}: anyone who can reach port ${PORT} can read every chat. Use builtin or proxy.`);
 
 // Claude Code stores a cwd's sessions under the path with every non-alphanumeric char -> '-'.
 const encodeProject = (p) => p.replace(/[^A-Za-z0-9]/g, '-');
@@ -623,20 +639,29 @@ function openQuestion(s) {
 }
 
 // ---------- routes ----------
+const unknownHosts = new Set();
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
 
+  // For Docker's healthcheck and proxies: says nothing but that the server is up.
+  if (p === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('ok'); }
   // DNS-rebinding guard: only answer to our own host names.
   const host = (req.headers.host || '').toLowerCase();
-  if (!ALLOWED_HOSTS.has(host)) { res.writeHead(421); return res.end('Misdirected'); }
+  if (!ALLOWED_HOSTS.has(host)) {
+    if (!unknownHosts.has(host) && unknownHosts.size < 50) { unknownHosts.add(host); console.warn(`Refused a request for host "${host.slice(0, 100)}". If that is ChatLens's address, set CHATLENS_PUBLIC_URL (or CHATLENS_ALLOWED_HOSTS) and restart.`); }
+    res.writeHead(421, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(unknownHostPage(host));
+  }
+  // Built-in sign-in: the login pages, and a refusal for anything else while signed out.
+  if (await auth.gate(req, res, url, { json, readBody })) return;
 
   if (req.method === 'GET' && STATIC[p]) {
     const f = STATIC[p];
     res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'text/plain', 'Cache-Control': 'no-cache' });
     return fs.createReadStream(f).pipe(res);
   }
-  // PC agents (paired from Settings): token-authenticated, routed past the login proxy.
+  // PC agents (paired from Settings): token-authenticated, open past the sign-in (or the login proxy).
   if (p.startsWith('/agent/')) {
     if (!pcs) return json(res, 404, { error: 'not a hosted ChatLens' });
     const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
@@ -674,8 +699,9 @@ async function handle(req, res) {
     const pcList = pcs ? pcs.list().map(({ id, name, kind, lastSync }) => ({ id, name, kind, lastSync })) : [{ id: 'local', name: os.hostname(), kind: 'local' }];
     const newest = pcList.filter((x) => x.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync))[0];
     if (pcs && newest) sync = { at: newest.lastSync, from: newest.name };
-    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: mainModels(), catalog: catalog?.models || null, claude_code_version: catalog?.version || null, hosted: HOSTED, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
+    return json(res, 200, { progress: index.progress, chats: index.sessions().length, models: mainModels(), catalog: catalog?.models || null, claude_code_version: catalog?.version || null, hosted: HOSTED, auth: AUTH, sync, build: BUILD, pc_name: pcList[0]?.name || null, pcs: pcList, usage, commands: commands?.list || null });
   }
+  if (p === '/api/auth' || p.startsWith('/api/auth/')) return auth.handleApi(req, res, p, { json, readBody });
   // Claude Code's model list (POST asks the PC again now).
   if (p === '/api/models') {
     if (req.method === 'POST') await refreshCatalog();
@@ -1390,4 +1416,4 @@ const server = http.createServer((req, res) => {
     if (!res.headersSent) json(res, 500, { error: String(e.message || e) }); else res.end();
   });
 });
-server.listen(PORT, HOST, () => console.log(`ChatLens on http://${HOST}:${PORT}`));
+auth.init().then(() => server.listen(PORT, HOST, () => console.log(`ChatLens on http://${HOST}:${PORT}${PUBLIC_URL ? ` (public address ${PUBLIC_URL})` : ''}`)));

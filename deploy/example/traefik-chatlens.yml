@@ -1,20 +1,25 @@
-# Example Traefik (file provider) route for ChatLens.
-# Replace the host, the auth middleware and the cert resolver with yours.
+# Example Traefik (file provider) route for ChatLens, for a server that already runs Traefik.
+# (No Traefik yet? The top-level compose.yaml with deploy/caddy/ is simpler.)
+# Replace the host and the cert resolver with yours.
+#
+# With ChatLens's own sign-in (CHATLENS_AUTH=builtin, the default) the first router is all you
+# need: delete its middlewares line and the chatlens-agent router.
+# With CHATLENS_AUTH=proxy, keep both: the auth middleware is REQUIRED, and /agent/* must
+# bypass it because PC agents authenticate with their own tokens and cannot pass a login page.
+# The Android app also needs /.well-known/assetlinks.json reachable without a login.
 http:
   routers:
     chatlens:
       entryPoints: ["websecure"]
       rule: "Host(`chatlens.example.com`)"
       middlewares:
-        - my-auth@docker        # REQUIRED: an authenticating middleware (Authelia, forward-auth, ...)
+        - my-auth@docker        # CHATLENS_AUTH=proxy only: your authenticating middleware (Authelia, forward-auth, ...)
       service: chatlens
       tls:
         certResolver: letsencrypt
-    # PC agents (Settings > PCs > Add a PC) authenticate with their own tokens and
-    # cannot pass a login page, so /agent/* must bypass the auth middleware.
-    chatlens-agent:
+    chatlens-agent:             # CHATLENS_AUTH=proxy only
       entryPoints: ["websecure"]
-      rule: "Host(`chatlens.example.com`) && PathPrefix(`/agent/`)"
+      rule: "Host(`chatlens.example.com`) && (PathPrefix(`/agent/`) || Path(`/.well-known/assetlinks.json`))"
       priority: 200
       service: chatlens
       tls:

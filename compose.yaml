@@ -1,0 +1,38 @@
+# ChatLens server in Docker. From a fresh clone:
+#
+#   cp .env.example .env          # then set CHATLENS_PUBLIC_URL (and read the rest)
+#   mkdir -p chatlens-data        # so the folder belongs to you, not root (see CHATLENS_UID)
+#   docker compose up -d --build
+#   docker compose logs chatlens  # shows the one-time setup code for the first visit
+#
+# Then open ChatLens, create the owner password, and attach your Windows PCs from
+# Settings > PCs > Add a PC (each PC's agent connects out to this server over HTTPS).
+#
+# Port 4477 is published on 127.0.0.1 only. To reach ChatLens from other devices, put an
+# HTTPS reverse proxy in front. The simplest is Caddy, which gets a certificate for your
+# domain automatically: uncomment COMPOSE_FILE in .env (or run
+#   docker compose -f compose.yaml -f deploy/caddy/compose.caddy.yaml up -d --build
+# ). deploy/example/ has a Traefik route instead.
+services:
+  chatlens:
+    build: .
+    image: chatlens:latest
+    container_name: chatlens
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    # The data folder must be writable by this user (uid:gid on the Docker host).
+    user: "${CHATLENS_UID:-1000}:${CHATLENS_GID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Everything ChatLens keeps: its state (conversations, settings, the owner password hash,
+      # paired PCs and their chat mirrors), Claude's home inside the container, and the
+      # scratch workspace. Back this folder up.
+      - ./chatlens-data:/data
+    ports:
+      - "127.0.0.1:${CHATLENS_HOST_PORT:-4477}:4477"
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true

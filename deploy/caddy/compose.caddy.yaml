@@ -1,0 +1,31 @@
+# Adds Caddy in front of ChatLens for automatic HTTPS. Use it together with compose.yaml:
+#
+#   docker compose -f compose.yaml -f deploy/caddy/compose.caddy.yaml up -d --build
+#
+# or put  COMPOSE_FILE=compose.yaml:deploy/caddy/compose.caddy.yaml  in .env and run
+# docker compose up -d --build  as usual.
+#
+# Before starting: CHATLENS_PUBLIC_URL in .env is your https:// address, the domain's DNS
+# points at this server, and ports 80 and 443 reach it (Caddy needs both for the certificate).
+# Paths below are relative to the repository root (the folder of compose.yaml).
+services:
+  caddy:
+    image: caddy:2
+    container_name: chatlens-caddy
+    restart: unless-stopped
+    depends_on:
+      - chatlens
+    environment:
+      CHATLENS_PUBLIC_URL: ${CHATLENS_PUBLIC_URL:?set CHATLENS_PUBLIC_URL in .env, e.g. https://chatlens.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data      # certificates: keep this volume
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:
