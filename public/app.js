@@ -2,7 +2,11 @@
 const $ = (s) => document.querySelector(s);
 const api = async (path, opts = {}) => {
   const r = await fetch(path, { ...opts, headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json', ...(opts.headers || {}) } });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && j.signin) location.replace('/login' + location.hash); // signed out (or the password changed elsewhere)
+    throw new Error(j.error || r.statusText);
+  }
   return r.json();
 };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2226,6 +2230,7 @@ async function pollStatus() {
     checkBuild(s.build);
     if (s.pc_name) state.pcName = s.pc_name;
     state.hosted = !!s.hosted;
+    state.auth = s.auth || null;
     if (s.pcs) {
       state.pcs = s.pcs;
       const sel = $('#pcFilter'), cur = sel.value;
@@ -2279,6 +2284,7 @@ function openSettings() {
   $('#settings').classList.remove('hidden');
   $('#acctMsg').textContent = ''; $('#acctMsg').className = 'acctMsg';
   loadAccount(true);
+  drawSignin();
 }
 function closeSettings() { $('#settings').classList.add('hidden'); $('#acctToken').value = ''; }
 document.querySelectorAll('.openSettings').forEach((b) => (b.onclick = openSettings));
@@ -2329,6 +2335,29 @@ $('#acctRemove').onclick = async () => {
   await api('/api/account', { method: 'DELETE' });
   $('#acctMsg').textContent = 'Removed.'; $('#acctMsg').className = 'acctMsg';
   loadAccount(true);
+};
+
+// ChatLens's own sign-in (CHATLENS_AUTH=builtin): change the owner password, sign out.
+function drawSignin() {
+  $('#signinSection').classList.toggle('hidden', state.auth !== 'builtin');
+  $('#pwMsg').textContent = ''; $('#pwMsg').className = 'acctMsg';
+}
+$('#pwForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = $('#pwMsg'), cur = $('#pwCurrent').value, next = $('#pwNew').value;
+  if (next.length < 8) { msg.textContent = 'Use at least 8 characters.'; msg.className = 'acctMsg bad'; return; }
+  if (next !== $('#pwNew2').value) { msg.textContent = 'The two new passwords are different.'; msg.className = 'acctMsg bad'; return; }
+  $('#pwSave').disabled = true;
+  try {
+    await api('/api/auth/password', { method: 'POST', body: JSON.stringify({ current: cur, password: next }) });
+    $('#pwForm').reset();
+    msg.textContent = 'Password changed. Other devices have to sign in again.'; msg.className = 'acctMsg ok';
+  } catch (err) { msg.textContent = err.message; msg.className = 'acctMsg bad'; }
+  finally { $('#pwSave').disabled = false; }
+});
+$('#btnSignOut').onclick = async () => {
+  await fetch('/auth/logout', { method: 'POST', headers: { 'X-ChatLens': '1' } }).catch(() => {});
+  location.replace('/login');
 };
 
 // A reply that failed for lack of a login gets a shortcut to Settings.

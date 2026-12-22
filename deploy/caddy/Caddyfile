@@ -1,0 +1,13 @@
+# Caddy in front of ChatLens: automatic HTTPS (Let's Encrypt) for the domain in
+# CHATLENS_PUBLIC_URL. Used by compose.caddy.yaml; nothing to edit here.
+#
+# ChatLens does its own sign-in (CHATLENS_AUTH=builtin), so Caddy needs no auth plugin and
+# no exceptions: /agent/* (paired PCs) and /.well-known/assetlinks.json (the Android app)
+# are open in ChatLens itself. Caddy passes the visitor's address (X-Forwarded-For) and
+# https (X-Forwarded-Proto), which ChatLens uses for sign-in throttling and secure cookies.
+{$CHATLENS_PUBLIC_URL} {
+	reverse_proxy chatlens:4477 {
+		# Claude's replies stream as server-sent events: pass them through unbuffered.
+		flush_interval -1
+	}
+}

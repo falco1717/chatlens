@@ -1,6 +1,7 @@
 node_modules/
 # runtime state
 data/
+chatlens-data/
 workspace/
 *.log
 # local tooling
@@ -8,5 +9,6 @@ workspace/
 # your own deployment (hosts, domains, notes) stays private
 deploy/*/
 !deploy/example/
+!deploy/caddy/
 .env
 __pycache__/

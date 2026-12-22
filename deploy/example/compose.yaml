@@ -1,19 +1,21 @@
-# ChatLens on a Docker host, behind a reverse proxy that handles TLS and login.
+# ChatLens on a Docker host that already runs a reverse proxy (Traefik here; see
+# traefik-chatlens.yml). For a fresh server, the top-level compose.yaml is simpler.
 #
 # Layout on the server (default /opt/chatlens):
 #   src/          this repository (the build context)
-#   sync/         transcript mirror, written by sync/receiver.py over SSH from the
-#                 PC's sync agent; mounted READ-ONLY into the container
+#   data/         ChatLens state: conversations, paired PCs, Claude's home, scratch workspace
 #   bridge/       "continue this chat on the PC" jobs and their output
-#   data/         ChatLens state: conversations, Claude's home, scratch workspace
+#   sync/         OPTIONAL, only for the older SSH sync mode: transcript mirror written by
+#                 sync/receiver.py over SSH from the PC's sync agent, mounted READ-ONLY.
+#                 PCs added from Settings > PCs > Add a PC use HTTPS and don't need it.
 #   .env          CLAUDE_CODE_OAUTH_TOKEN=...   (deploy/set-claude-token.ps1 writes it)
-#   receiver.py   copy of sync/receiver.py (started by sshd on demand)
 #
 # Deploy:  cd /opt/chatlens && docker compose up -d --build
 #
-# IMPORTANT: put an authenticating proxy in front (Authelia, oauth2-proxy,
-# Cloudflare Access, ...). The app shows every transcript, secrets included,
-# and "Full tools" gives a shell. Never publish port 4477 directly.
+# Sign-in: ChatLens has its own (CHATLENS_AUTH=builtin, the default); the first start prints a
+# setup code in the log. If your proxy already authenticates (Authelia, oauth2-proxy, Cloudflare
+# Access, ...), set CHATLENS_AUTH=proxy instead. Never publish port 4477 without one or the other:
+# the app shows every transcript, secrets included, and "Full tools" gives a shell.
 services:
   chatlens:
     build:
@@ -23,15 +25,16 @@ services:
     restart: unless-stopped
     env_file: /opt/chatlens/.env
     environment:
-      CHATLENS_ALLOWED_HOSTS: chatlens.example.com      # the public host name(s), comma separated
+      CHATLENS_PUBLIC_URL: https://chatlens.example.com   # the public address
+      CHATLENS_AUTH: builtin                              # or proxy (behind an authenticating proxy)
       # Optional, used in messages and the assistant's instructions:
       # CHATLENS_SERVER_NAME: my-server
       # CHATLENS_PC_NAME: "the user's Windows PC (MYPC)"
       # CHATLENS_CONTEXT: "Anything else the assistant should know about your setup."
     volumes:
-      - /opt/chatlens/sync:/data/sync:ro
       - /opt/chatlens/data:/data/app
       - /opt/chatlens/bridge:/data/bridge
+      # - /opt/chatlens/sync:/data/sync:ro    # SSH sync mode only
     networks:
       - proxy
     mem_limit: 2g

@@ -315,6 +315,21 @@
                 <div id="acctMsg" class="acctMsg"></div>
               </form>
               <p class="muted small">The token is kept on the ChatLens server only and is never shown again. ChatLens's assistant uses it. Chats you continue on your PC use that PC's own Claude login.</p>
+              <div id="signinSection" class="hidden">
+                <h4>ChatLens sign-in</h4>
+                <p class="muted small">This device stays signed in for 30 days after your last visit. Changing the password signs out every other device.</p>
+                <form id="pwForm" class="pwForm">
+                  <input type="text" autocomplete="username" value="ChatLens owner" hidden>
+                  <input id="pwCurrent" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" required>
+                  <input id="pwNew" type="password" autocomplete="new-password" placeholder="New password (8 characters or more)" aria-label="New password" required>
+                  <input id="pwNew2" type="password" autocomplete="new-password" placeholder="New password again" aria-label="New password again" required>
+                  <div class="acctButtons">
+                    <button type="submit" id="pwSave" class="primary">Change password</button>
+                    <button type="button" id="btnSignOut">Sign out</button>
+                  </div>
+                  <div id="pwMsg" class="acctMsg"></div>
+                </form>
+              </div>
             </section>
             <section class="setPage" data-page="usage" data-title="Usage">
               <h4>Plan usage limits</h4>
