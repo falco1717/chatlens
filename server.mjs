@@ -55,6 +55,8 @@ const pcs = HOSTED ? new PcRegistry({ dataDir: DATA, legacySyncDir: path.dirname
 const liveSessions = () => (pcs ? pcs.live() : localLive());
 const pcNameOf = (id) => (pcs ? pcs.pcName(id) : os.hostname());
 const index = new ChatIndex({ excludeProjectDirs: [encodeProject(WORKSPACE)], roots: pcs ? () => pcs.roots() : null });
+// A PC sent a chat the server didn't have yet (a new chat, or a newly added PC): list it within a second.
+if (pcs) pcs.onNewChat = () => index.changed();
 const mcp = buildChatTools(index);
 index.ensureFresh(true).then(() => console.log(`indexed ${index.sessions().length} chats`));
 
@@ -147,6 +149,14 @@ function parseUsageText(text) {
     .filter((m) => m[1] !== 'all models').map((m) => ({ name: m[1], utilization: Number(m[2]) / 100, resetsLabel: m[3].trim() }));
   return five || week ? { five_hour: five, seven_day: week, extra, at: new Date().toISOString(), live: true } : null;
 }
+// The PC asked about things that aren't one chat's (Claude Code's model list, plan usage): the SSH-synced
+// PC, or else the PC that synced last (a server with only PCs added from Settings has no 'default').
+function mainPc() {
+  if (!pcs) return 'default';
+  const list = pcs.list();
+  const synced = list.filter((p) => p.lastSync).sort((a, b) => b.lastSync.localeCompare(a.lastSync));
+  return list.some((p) => p.id === 'default') ? 'default' : synced[0]?.id || list[0]?.id || 'default';
+}
 // A small job on the PC (usage, /btw, /memory, undo); resolves with its result line.
 async function pcJob(job) {
   let got = null;
@@ -170,7 +180,7 @@ let catalogFetch = null, catalogTried = 0;
 function refreshCatalog() {
   if (catalogFetch) return catalogFetch;
   catalogTried = Date.now();
-  catalogFetch = pcJob({ kind: 'models', pcId: 'default' })
+  catalogFetch = pcJob({ kind: 'models', pcId: mainPc() })
     .then((r) => {
       const models = r?.ok && Array.isArray(r.models) ? r.models.map(cleanModel).filter(Boolean) : [];
       if (!models.length) return console.log('Model list from Claude Code not available:', r?.detail || 'empty');
@@ -199,7 +209,7 @@ function refreshLiveUsage() {
   if (usageFetch || Date.now() - usageFetchedAt < 60e3) return;
   usageFetchedAt = Date.now();
   let got = null;
-  usageFetch = pcJob({ kind: 'usage', pcId: 'default' })
+  usageFetch = pcJob({ kind: 'usage', pcId: mainPc() })
     .then((got) => {
       const u = got?.ok && parseUsageText(got.text || '');
       if (u) { usage = { ...u, plan: got.plan || null, fast: got.fast ? { ...got.fast, at: new Date().toISOString() } : usage?.fast }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
@@ -694,6 +704,8 @@ async function handle(req, res) {
   if (req.headers['x-chatlens'] !== '1') return json(res, 403, { error: 'missing X-ChatLens header' });
 
   if (p === '/api/status') {
+    // No model list yet (no PC was attached when the server started): ask again once one may be.
+    if (!catalog && Date.now() - catalogTried > 120e3) refreshCatalog();
     let sync = null;
     if (HOSTED) { try { sync = JSON.parse(await fsp.readFile(path.join(path.dirname(process.env.CHATLENS_PROJECTS_DIR), 'last-sync.json'), 'utf8')); } catch { /* none yet */ } }
     const pcList = pcs ? pcs.list().map(({ id, name, kind, lastSync }) => ({ id, name, kind, lastSync })) : [{ id: 'local', name: os.hostname(), kind: 'local' }];
