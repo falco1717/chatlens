@@ -51,7 +51,7 @@ while [[ $# -gt 0 ]]; do
     --version) VERSION_NAME="${2:?}"; shift 2 ;;
     --version-code) VERSION_CODE="${2:?}"; shift 2 ;;
     --clean) CLEAN=1; shift ;;
-    -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "Unknown option: $1 (see --help)" ;;
   esac
 done
