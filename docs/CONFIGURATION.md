@@ -75,17 +75,36 @@ installer. An agent run from a repository checkout (SSH mode) reads `%LOCALAPPDA
 | `CHATLENS_SYNC_RECEIVER` | `receiver` | `/opt/chatlens/receiver.py` | SSH mode: path of `sync/receiver.py` on the server. |
 | `CHATLENS_SYNC_BRIDGE` | `bridge` | `/opt/chatlens/bridge` | SSH mode: job folder on the server (the container's `/data/bridge`). |
 | `CHATLENS_SSH` | (none) | `C:\Windows\System32\OpenSSH\ssh.exe`, else `ssh` | SSH mode: the ssh client to use. |
-| `CHATLENS_CLAUDE` | `claude` | the newest Claude Code on the PC | A specific `claude.exe` for replies. By default the agent picks the newest of `~\.local\bin\claude.exe` and the copies the desktop app keeps in `%APPDATA%\Claude\claude-code\`. |
+| `CHATLENS_CLAUDE` | `claude` | the newest Claude Code on the PC | A specific `claude.exe` for replies. By default the agent picks the newest of `~\.local\bin\claude.exe` and the copies the desktop app keeps in `%APPDATA%\Claude\claude-code\`. When it finds neither, it runs `claude` from `PATH` (the log says `Claude Code ... from PATH`). |
+| `CHATLENS_AGENT_NAME` | `name` | the PC's host name | The name this PC has in Settings → PCs. Normally unset: the installer and the agent both use the host name Node reports (`[System.Net.Dns]::GetHostName()`, not the upper-case `%COMPUTERNAME%`). Set it when the installer runs to give a test agent its own name; the installer saves it in `config.json`. |
 | `CHATLENS_SYNC_CONFIG` | (none) | see above | Read the config from another file (an agent started this way never updates itself). |
 | `CHATLENS_AUTO_UPDATE` | `autoUpdate` | on for installed agents | `0` / `false`: an agent installed by **Add a PC** stays on its current files instead of updating itself when the server's agent changes ([INSTALL.md, Updating](INSTALL.md#updating)). Agents run from a git working copy never update themselves. |
 | `CHATLENS_BG_CAP_MS` | (none) | `7200000` | As on the server (above), for replies run on this PC. |
 | `CHATLENS_PROMPT_TIMEOUT_MS` | (none) | `900000` | As on the server (above), for replies run on this PC. |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | (none) | (none) | Claude Code's own switch; ChatLens only reads it to show the Auto memory setting. |
 
-The installer (`/agent/install.ps1`) reads two variables, meant for testing: `CHATLENS_AGENT_DIR` installs into
-another folder instead of `%LOCALAPPDATA%\ChatLens\agent`, and `CHATLENS_AGENT_STARTUP=0` adds no Startup shortcut.
+The installer (`/agent/install.ps1`) reads three variables, meant for testing: `CHATLENS_AGENT_DIR` installs into
+another folder instead of `%LOCALAPPDATA%\ChatLens\agent`, `CHATLENS_AGENT_STARTUP=0` adds no Startup shortcut, and
+`CHATLENS_AGENT_NAME` names the PC (above).
 Beside the agent, `update-state.json` remembers failed self-updates (and `.update\` / `.previous\` exist briefly
 during one).
 
 The agent also uses the standard Windows folders: `%USERPROFILE%\.claude` (transcripts, live sessions),
 `%APPDATA%\Claude` (desktop app) and `%LOCALAPPDATA%\ChatLens` (its log, lock and undo snapshots).
+
+**A test agent with its own home.** To try an agent without touching your real chats, point those folders at a
+test folder in the PowerShell window before you paste the **Add a PC** command. The agent started by the
+installer inherits them (the agent and the Claude Code it runs read `USERPROFILE`/`HOME` for `.claude`):
+
+```powershell
+$t = "$env:TEMP\chatlens-test"; New-Item -ItemType Directory -Force "$t\.claude\projects", "$t\AppData\Roaming", "$t\AppData\Local" | Out-Null
+$env:USERPROFILE = $t; $env:HOME = $t; $env:APPDATA = "$t\AppData\Roaming"; $env:LOCALAPPDATA = "$t\AppData\Local"
+$env:CHATLENS_AGENT_DIR = "$t\agent"; $env:CHATLENS_AGENT_STARTUP = '0'; $env:CHATLENS_AGENT_NAME = 'test-pc'
+# now paste the Add a PC command in this window
+```
+
+Its chats are whatever you put in `$t\.claude\projects`. With `USERPROFILE` moved, the agent finds no
+`~\.local\bin\claude.exe` or desktop-app copy there and runs `claude` from `PATH`; that Claude Code is then
+signed out (its login lives in the real home) unless you sign it in under the test home or set `CHATLENS_CLAUDE`.
+With `CHATLENS_AGENT_STARTUP=0` nothing restarts it after you sign out; to remove it, stop the `wscript.exe` and
+`node.exe` processes whose command line contains `$t\agent`, then delete `$t` and remove the PC in Settings.
