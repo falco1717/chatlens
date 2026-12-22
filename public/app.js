@@ -3152,7 +3152,8 @@ function applyChatSettings() {
   drawEnvChips();
   if (typeof syncComposerControls === 'function') syncComposerControls();
 }
-// Under the box, left: the chat's folder (a saved environment shows its cube) and Local, or the PC when there are several.
+// Under the box, left: the chat's folder (a saved environment shows its cube) and where it runs: "Local" when
+// ChatLens runs on this PC itself, else the PC's name (hosted, the chat lives on an attached PC).
 function drawEnvChips() {
   const li = state.chat && state.byId?.get(state.chat.session_id);
   const full = state.newChat ? '' : li?.folder || li?.cwd || state.chat?.cwd || '';
@@ -3162,9 +3163,10 @@ function drawEnvChips() {
   e.innerHTML = `<svg><use href="#i-cz-${env ? 'cube' : 'folder'}"/></svg><span>${esc(name)}</span>`;
   e.title = full || '';
   const multi = state.pcs?.length > 1;
+  const where = state.newChat ? ((state.hosted && state.pcs?.length === 1 ? state.pcs[0].name : state.pcName) || 'your PC') : PC();
   const pc = $('#replyPc');
-  pc.innerHTML = `<svg><use href="#i-cz-laptop"/></svg><span>${esc(multi ? (state.newChat ? (state.pcName || 'your PC') : PC()) : 'Local')}</span>`;
-  pc.title = multi ? 'The PC this chat runs on' : `Runs on ${state.newChat ? (state.pcName || 'your PC') : PC()}`;
+  pc.innerHTML = `<svg><use href="#i-cz-laptop"/></svg><span>${esc(state.hosted || multi ? where : 'Local')}</span>`;
+  pc.title = state.hosted || multi ? 'The PC this chat runs on' : `Runs on ${where}`;
 }
 function chatOptsChanged() {
   const key = optsKey();
