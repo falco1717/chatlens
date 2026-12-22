@@ -797,7 +797,7 @@ async function handle(req, res) {
     if (!pcs) return json(res, 200, { hosted: false, pcs: [] });
     if (p === '/api/pcs/pair' && req.method === 'POST') {
       const { code, expires } = pcs.createPairing();
-      return json(res, 200, { code, expires, command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${originOf(req)}/agent/install.ps1?code=${code}' | iex"` });
+      return json(res, 200, { code, expires, address: originOf(req), publicUrl: !!publicHost, command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${originOf(req)}/agent/install.ps1?code=${code}' | iex"` });
     }
     const del = p.match(/^\/api\/pcs\/([a-f0-9]{12})$/);
     if (del && req.method === 'DELETE') return pcs.remove(del[1]) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' });

@@ -358,6 +358,8 @@ details.tool.err summary { color: var(--err); }
 .pcRow .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
 .pcRow .dot.on { background: #2e9d5b; }
 .pcPair { margin-top: 12px; font-size: 13.5px; }
+.pcWarn { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--err) 14%, var(--panel)); font-size: 13px; }
+.pcWarn code { font-family: var(--mono); font-size: 12px; }
 .cmdBox { display: flex; gap: 6px; align-items: flex-start; background: var(--code); border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
 .cmdBox code { flex: 1; font-family: var(--mono); font-size: 12px; word-break: break-all; background: none; padding: 0; }
 .replyHead { gap: 8px; align-items: center; }
