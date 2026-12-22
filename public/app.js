@@ -58,6 +58,15 @@ Object.defineProperty(state, 'pending', {
   set(v) { if (v) state.pendings.set(v.sessionId, v); else if (state.chat) state.pendings.delete(state.chat.session_id); },
 });
 
+// "1 chat", "2 chats", "1,204 messages"
+const plural = (n, one, many = one + 's') => `${Number(n || 0).toLocaleString()} ${n === 1 ? one : many}`;
+// The home page's totals, redrawn whenever the chat list changes (a PC's first chats arrive later).
+function renderStats() {
+  if (!state.chatsLoaded) return;
+  const total = state.chats.reduce((a, c) => a + (c.messages || 0), 0);
+  $('#stats').textContent = `${plural(state.chats.length, 'chat')} · ${plural(total, 'message')} indexed`;
+}
+
 // ---------------- sidebar ----------------
 async function loadChats() {
   const r = await api('/api/chats');
@@ -70,6 +79,7 @@ async function loadChats() {
   const list = $('#chatList'), top = list.scrollTop;
   renderList();
   list.scrollTop = top;
+  renderStats();
   if (state.chat) { updateLivePill(); scheduleTail(); sbNoteViewed(); renderHeaderExtras(); }
 }
 
@@ -181,7 +191,7 @@ function renderList() {
   if (state.searchResults) {
     const r = state.searchResults;
     $('#searchBanner').classList.remove('hidden');
-    $('#searchBanner').innerHTML = `<span>${r.total_hits} matches in ${r.total_sessions} chats for “${esc(r.q)}”</span><a href="#" id="clearSearch">clear</a>`;
+    $('#searchBanner').innerHTML = `<span>${plural(r.total_hits, 'match', 'matches')} in ${plural(r.total_sessions, 'chat')} for “${esc(r.q)}”</span><a href="#" id="clearSearch">clear</a>`;
     $('#clearSearch').onclick = (e) => { e.preventDefault(); state.searchResults = null; renderList(); };
     list.innerHTML = r.results.map((x) => `
       <div class="item ${x.session_id === activeId ? 'active' : ''}" data-id="${x.session_id}" data-i="${x.hits[0]?.index ?? ''}" data-sub="${x.hits[0]?.subagent_id ?? ''}">
@@ -199,7 +209,7 @@ function renderList() {
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
       <div class="t"><span class="tt">${esc(c.title)}</span>${sbStatusHTML(c)}${sbTailHTML(c)}${sbMoreBtn(c)}</div>
-      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${c.messages} msgs</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
+      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${plural(c.messages, 'msg')}</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
   // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
   if (!showForks) {
@@ -2253,7 +2263,7 @@ async function pollStatus() {
       setTimeout(pollStatus, 700);
       return false;
     }
-    $('#indexStatus').textContent = `${s.chats} chats`;
+    $('#indexStatus').textContent = plural(s.chats, 'chat');
     if (s.hosted) {
       const ago = s.sync ? Math.round((Date.now() - new Date(s.sync.at)) / 1000) : null;
       const stale = ago == null || ago > 180;
@@ -2269,8 +2279,7 @@ async function pollStatus() {
 (async function boot() {
   await pollStatus();
   await Promise.all([loadChats(), loadProjects(), loadConversations()]);
-  const total = state.chats.reduce((a, c) => a + c.messages, 0);
-  $('#stats').textContent = `${state.chats.length} chats · ${total.toLocaleString()} messages indexed`;
+  renderStats();
   const saved = ls.get('conv', null);
   if (saved && state.convs.some((c) => c.id === saved)) await openConversation(saved); else renderMessages();
   route();
@@ -2375,7 +2384,7 @@ async function loadPcs() {
     <div class="pcRow">
       <i class="dot ${x.online ? 'on' : ''}" title="${x.online ? 'Online' : 'Offline'}"></i>
       <div class="pcInfo"><div class="pcName">${esc(x.name)}</div>
-        <div class="pcMeta">${x.kind === 'ssh' ? 'SSH link' : 'Paired'} · ${x.chats} chats${x.live ? ` · ${x.live} open` : ''} · ${ago(x.lastSync)}</div></div>
+        <div class="pcMeta">${x.kind === 'ssh' ? 'SSH link' : 'Paired'} · ${plural(x.chats, 'chat')}${x.live ? ` · ${x.live} open` : ''} · ${ago(x.lastSync)}</div></div>
       ${x.kind === 'paired' ? `<button type="button" data-remove-pc="${esc(x.id)}" data-name="${esc(x.name)}">Remove</button>` : ''}
     </div>`).join('') || '<div class="muted small">No PCs attached yet.</div>';
   // While a pairing is open, say when the new PC shows up.
