@@ -23,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp } from '../lib/desktop.mjs';
-import { readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
+import { claudeExe, onClaudeChoice, STANDALONE_CLAUDE, readModels, readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
 import { promptArgs, promptSession, answerPrompt, isReadOnly } from '../lib/prompts.mjs';
 import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf } from '../lib/livecli.mjs';
 
@@ -35,6 +35,11 @@ const STATE_DIR = fs.existsSync(path.join(APP_DIR, 'config.json')) ? APP_DIR : p
 let FILE_CFG = {};
 // (Windows PowerShell 5 writes UTF-8 with a BOM; JSON.parse does not accept one.)
 try { FILE_CFG = JSON.parse(fs.readFileSync(process.env.CHATLENS_SYNC_CONFIG || path.join(STATE_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { /* none */ }
+// The standalone CLI's usual place counts as "not set": the newest copy is picked then.
+function customClaude(p) {
+  if (typeof p !== 'string' || !p.trim()) return null;
+  return path.resolve(p).toLowerCase() === path.resolve(STANDALONE_CLAUDE).toLowerCase() ? null : p;
+}
 const CFG = {
   // HTTPS (paired from ChatLens Settings) ...
   server: process.env.CHATLENS_SERVER || FILE_CFG.server,
@@ -44,7 +49,8 @@ const CFG = {
   remoteRoot: process.env.CHATLENS_SYNC_ROOT || FILE_CFG.remoteRoot || '/opt/chatlens/sync',
   receiver: process.env.CHATLENS_SYNC_RECEIVER || FILE_CFG.receiver || '/opt/chatlens/receiver.py',
   bridge: process.env.CHATLENS_SYNC_BRIDGE || FILE_CFG.bridge || '/opt/chatlens/bridge',
-  claude: path.join(HOME, '.local', 'bin', 'claude.exe'),
+  // Claude Code: a path set on purpose ("claude" in the config file, or CHATLENS_CLAUDE); otherwise the newest on this PC.
+  claude: customClaude(process.env.CHATLENS_CLAUDE || FILE_CFG.claude),
   sessions: path.join(HOME, '.claude', 'sessions'),
   projects: path.join(HOME, '.claude', 'projects'),
   desktop: path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'Claude', 'claude-code-sessions'),
@@ -68,6 +74,7 @@ function log(...a) {
     fs.appendFileSync(LOG, line);
   } catch { /* ignore */ }
 }
+onClaudeChoice((t) => log(t));
 
 // ---- single instance ----
 function takeLock() {
@@ -352,12 +359,13 @@ async function runJob(ch, job) {
   const post = (buf) => (posted = posted.then(() => ch.request({ op: 'event', job: job.id }, buf)).catch(() => {}));
   const send = (obj) => post(Buffer.from(JSON.stringify(obj) + '\n'));
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
-  // Small jobs: plan usage (/usage), side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat.
-  if (job.kind === 'usage' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git') {
-    const exe = fs.existsSync(CFG.claude) ? CFG.claude : 'claude';
+  // Small jobs: plan usage (/usage), the model list, side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat.
+  if (job.kind === 'usage' || job.kind === 'models' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git') {
+    const exe = claudeExe(CFG.claude);
     let r;
     try {
       r = job.kind === 'usage' ? await readUsage(exe)
+        : job.kind === 'models' ? await readModels(exe)
         : job.kind === 'btw' ? await askBtw(exe, job)
         : job.kind === 'memory' ? await readMemory(job.cwd)
         : job.kind === 'memory-save' ? await saveMemory(job.cwd, job.path, job.text)
@@ -372,7 +380,7 @@ async function runJob(ch, job) {
   }
   // Put files back the way they were at one of your messages (code-only rewind).
   if (job.kind === 'rewind-files') {
-    const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.user, job.cwd);
+    const r = await restoreFilesAt(claudeExe(CFG.claude), job.sessionId, job.user, job.cwd);
     log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.user, r.ok ? '' : r.detail);
     await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
     return send({ type: 'chatlens_exit', code: 0 });
@@ -437,12 +445,12 @@ async function runJob(ch, job) {
       if (blocked) return fail(blocked);
     }
     if (!job.newSession && job.restoreAt) {
-      const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.sessionId, job.restoreAt, job.cwd);
+      const r = await restoreFilesAt(claudeExe(CFG.claude), job.sessionId, job.restoreAt, job.cwd);
       log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.restoreAt, r.ok ? '' : r.detail);
       await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
     }
     if (job.newSession && job.fork?.restoreFiles) {
-      const r = await restoreFilesAt(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', job.fork.from, job.fork.user, job.cwd);
+      const r = await restoreFilesAt(claudeExe(CFG.claude), job.fork.from, job.fork.user, job.cwd);
       log('job', job.id, r.ok ? 'put files back to message' : 'could not put files back:', job.fork.user, r.ok ? '' : r.detail);
       await send({ type: 'chatlens_files_restored', ok: r.ok, detail: r.detail, undo: r.undo });
     }
@@ -451,7 +459,7 @@ async function runJob(ch, job) {
       if (!r.ok) return fail(`Could not copy the history for the new chat: ${r.detail}`);
     }
     // Your message and your answers to cards go in on stdin, which stays open after the reply while background work runs.
-    const proc = spawn(fs.existsSync(CFG.claude) ? CFG.claude : 'claude', [...cliArgs(job, extraDirs, true), '--replay-user-messages', ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
+    const proc = spawn(claudeExe(CFG.claude), [...cliArgs(job, extraDirs, true), '--replay-user-messages', ...promptArgs(job)], { cwd: job.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: CHECKPOINT_ENV });
     cli = new LiveCli({ sessionId: job.sessionId, proc, key, model: job.model, dirs: extraDirs, log: (t) => log(t) });
   }
   log('job', job.id, reused ? 'continuing in the running process of session' : job.newSession ? (job.fork ? `branching ${job.fork.from} at ${job.fork.at} as` : 'starting new session') : 'continuing session', job.sessionId, 'in', job.cwd, images.length ? `with ${images.length} picture(s)` : '');
