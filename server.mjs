@@ -255,6 +255,19 @@ function loginSource() {
   if (fs.existsSync(path.join(home, '.credentials.json')) || !HOSTED) return 'local';
   return 'none';
 }
+// Claude Code's own advice for a missing login ("Not logged in · Please run /login") means nothing in a browser.
+const isLoginError = (msg) => /Not logged in|run \/login|authentication_failed|invalid.*token|OAuth/i.test(String(msg || ''));
+const LOGIN_HINT = 'Run "claude setup-token" on any computer with Claude Code and paste the token in Settings → Account → Claude account.';
+const loginText = (msg) => (isLoginError(msg) ? `No working Claude login on ${SERVER_NAME}. ${LOGIN_HINT}` : msg);
+// Background Claude calls (reply suggestions) are skipped while there is no login, and for 10 minutes after
+// one fails for lack of one (or until a token is saved), so the log isn't filled with the same error.
+let noLoginAt = 0;
+function claudeReady() {
+  if (loginSource() === 'none') return false;
+  if (noLoginAt && Date.now() - noLoginAt < 600e3) return false;
+  noLoginAt = 0;
+  return true;
+}
 
 const forkIds = () => new Set(conversations.filter((c) => c.mode === 'fork').map((c) => c.sdkSessionId));
 // Chats started from ChatLens's "New chat" (new Claude Code sessions on a PC).
@@ -268,12 +281,19 @@ function suggestionFor(s) {
   let k = msgs.length - 1;
   while (k >= 0 && (msgs[k].role === 'tool' || (msgs[k].role === 'user' && msgs[k].meta))) k--;
   const last = msgs[k];
-  if (!last || last.role !== 'assistant' || !last.text) return Promise.resolve(null);
+  if (!last || last.role !== 'assistant' || !last.text || !claudeReady()) return Promise.resolve(null);
   const key = s.id + ':' + last.i;
   if (!suggestions.has(key)) {
     const transcript = renderForModel(s, { start: Math.max(0, k - 30), count: 31, includeTools: false, maxChars: 2500 }).slice(-9000);
     suggestions.set(key, suggestReply({ transcript, authToken: savedToken(), workspace: WORKSPACE })
-      .catch((e) => { console.error('suggestion failed:', e.message); suggestions.delete(key); return null; }));
+      .catch((e) => {
+        suggestions.delete(key);
+        if (isLoginError(e.message)) {
+          if (!noLoginAt) console.log(`Reply suggestions are off until ChatLens has a working Claude login (Settings → Account → Claude account).`);
+          noLoginAt = Date.now();
+        } else console.error('suggestion failed:', e.message);
+        return null;
+      }));
     if (suggestions.size > 300) suggestions.delete(suggestions.keys().next().value);
   }
   return suggestions.get(key);
@@ -793,20 +813,24 @@ async function handle(req, res) {
       const t = String(token || '').replace(/\s/g, '');
       if (!/^sk-ant-(oat|api)\d+-[A-Za-z0-9_-]{40,}$/.test(t)) return json(res, 400, { error: 'That does not look like a Claude token. Run "claude setup-token" and paste the sk-ant-oat01-… value it prints.' });
       const r = await testClaudeLogin({ authToken: t, workspace: WORKSPACE });
-      if (!r.ok) return json(res, 400, { error: `Claude did not accept that token: ${r.error}` });
+      if (!r.ok) return json(res, 400, { error: `Claude did not accept that token: ${isLoginError(r.error) ? 'it is not a valid login. Run "claude setup-token" again and paste the new token.' : r.error}` });
       fs.writeFileSync(AUTH_FILE, JSON.stringify({ token: t, savedAt: new Date().toISOString() }), { mode: 0o600 });
       loginCheck = { ok: true, at: new Date().toISOString() };
+      noLoginAt = 0;
       return json(res, 200, { ok: true });
     }
     if (req.method === 'DELETE') {
       fs.rmSync(AUTH_FILE, { force: true });
       loginCheck = null;
+      noLoginAt = 0;
       return json(res, 200, { ok: true, source: loginSource() });
     }
     // GET (?check=1 runs a tiny request with the current login, at most every 20 s)
     if (url.searchParams.get('check') === '1' && (!loginCheck || Date.now() - new Date(loginCheck.at).getTime() > 20000)) {
-      const r = await testClaudeLogin({ authToken: savedToken(), workspace: WORKSPACE });
-      loginCheck = { ...r, at: new Date().toISOString() };
+      // no login at all: nothing to test (Claude Code would only say "Please run /login")
+      const r = loginSource() === 'none' ? { ok: false, error: LOGIN_HINT } : await testClaudeLogin({ authToken: savedToken(), workspace: WORKSPACE });
+      loginCheck = { ...r, error: r.ok ? undefined : loginText(r.error), at: new Date().toISOString() };
+      if (r.ok) noLoginAt = 0;
     }
     return json(res, 200, { source: loginSource(), saved_at: savedAuth()?.savedAt || null, hosted: HOSTED, check: loginCheck });
   }
@@ -1323,7 +1347,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
 
   const record = (event, data) => {
     if (event === 'error' && HOSTED && /authentication_failed|Not logged in|invalid.*token|OAuth/i.test(data.message || '')) {
-      data = { message: `ChatLens on ${SERVER_NAME} has no working Claude login. Open Settings (the gear in the assistant panel) → Claude account and paste a token from "claude setup-token".`, login: true };
+      data = { message: `ChatLens on ${SERVER_NAME} has no working Claude login. Open Settings (the gear in the assistant panel) → Account → Claude account and paste a token from "claude setup-token".`, login: true };
       if (reply.error) return;
     }
     if (event === 'delta') reply.text += data.text;
@@ -1403,8 +1427,9 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       });
     }
   } catch (e) {
-    const msg = abort.signal.aborted ? 'Stopped.' : String(e.message || e);
-    if (!(reply.error && /Not logged in|authentication_failed/i.test(msg))) {
+    const raw = abort.signal.aborted ? 'Stopped.' : String(e.message || e);
+    const msg = HOSTED ? loginText(raw) : raw;
+    if (!(reply.error && isLoginError(raw))) {
       reply.error = msg;
       emit('error', { message: msg });
     }

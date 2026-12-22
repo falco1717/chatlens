@@ -2310,10 +2310,10 @@ async function loadAccount(check) {
       saved: `Connected with a token saved in ChatLens${a.saved_at ? ` on ${fmtDate(a.saved_at)}` : ''}.`,
       env: 'Using the token from the server configuration (CLAUDE_CODE_OAUTH_TOKEN).',
       local: 'Using Claude Code\'s own login on this computer.',
-      none: 'Not connected to a Claude account yet.',
+      none: 'Not connected to a Claude account yet. Run "claude setup-token" on any computer with Claude Code and paste the token below.',
     }[a.source] || a.source;
     let health = '';
-    if (a.check) health = a.check.ok ? ' ✓ Working.' : ` ✗ Not working: ${a.check.error}`;
+    if (a.check && a.source !== 'none') health = a.check.ok ? ' ✓ Working.' : ` ✗ Not working: ${a.check.error}`;
     box.textContent = where + health;
     box.classList.toggle('ok', !!a.check?.ok);
     box.classList.toggle('bad', a.source === 'none' || (a.check && !a.check.ok));
