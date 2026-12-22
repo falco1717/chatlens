@@ -47,6 +47,7 @@ server table (`CHATLENS_PUBLIC_URL`, `CHATLENS_AUTH`), which `.env.example` alre
 | `CHATLENS_UID`, `CHATLENS_GID` | `1000` | The user the container runs as. It must own `./chatlens-data` (`id -u`, `id -g` show yours). |
 | `CHATLENS_HOST_PORT` | `4477` | Host port published on 127.0.0.1. `compose.yaml` also passes it to ChatLens, so `http://127.0.0.1:<port>` works without adding it to `CHATLENS_ALLOWED_HOSTS`. |
 | `TZ` | `UTC` | Time zone (IANA name) for log times and the assistant. |
+| `COMPOSE_PROJECT_NAME` | `chatlens` in `.env.example` (else the folder name) | The name Compose gives this install's containers, network and volumes. Two installs with the same name are one to Compose: starting one replaces the other's containers. Give a second ChatLens on the same host its own name (and its own `CHATLENS_HOST_PORT`). |
 | `COMPOSE_FILE` | `compose.yaml` | Set to `compose.yaml:deploy/caddy/compose.caddy.yaml` to add Caddy for automatic HTTPS. |
 
 ### Android build (`android/build-apk.sh`)

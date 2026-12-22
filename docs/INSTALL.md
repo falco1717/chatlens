@@ -9,7 +9,7 @@ Windows commands run in PowerShell on the PC.
 
 **Contents:** [Prerequisites](#1-prerequisites) · [Get the code](#2-get-the-code) ·
 [.env](#3-create-env) · [Data folder](#4-create-the-data-folder) · [Start](#5-start-chatlens) ·
-[HTTPS](#6-https) · [Owner password](#7-create-the-owner-password) ·
+[Try it first](#try-it-before-dns-and-https) · [HTTPS](#6-https) · [Owner password](#7-create-the-owner-password) ·
 [Claude account](#8-connect-a-claude-account-for-the-built-in-assistant) · [Attach PCs](#9-attach-your-pcs) ·
 [Notifications](#10-turn-on-notifications) · [Android app](#11-android-app) · [Updating](#updating) ·
 [Backups](#backups) · [Uninstalling](#uninstalling) · [SSH sync mode](#optional-ssh-sync-mode)
@@ -48,6 +48,13 @@ cd chatlens
 
 Everything below runs in this folder (the one with `compose.yaml`).
 
+> **Another ChatLens on this host?** Docker Compose names an install's containers, network and volumes after
+> its *project name*. `.env.example` sets it to `chatlens` (`COMPOSE_PROJECT_NAME`); without that line it is the
+> folder name. Two installs with the same project name are one install to Compose: starting the second one
+> **replaces the first one's containers**. For a second ChatLens (a test copy, say), clone into its own folder
+> and give it its own `COMPOSE_PROJECT_NAME` and `CHATLENS_HOST_PORT` in step 3 *before* the first
+> `docker compose up`. `docker compose ls` shows the project names already in use.
+
 ## 3. Create .env
 
 ```bash
@@ -59,7 +66,8 @@ nano .env        # or any editor
 
 | Setting | What to put |
 |---|---|
-| `CHATLENS_PUBLIC_URL` | **Required.** Your address with `https://` and no path, e.g. `https://chatlens.example.com`. ChatLens refuses requests for any other host name (421), and PCs connect back to this address. |
+| `COMPOSE_PROJECT_NAME` | `chatlens`. **Change it if another ChatLens already runs on this host** (see the note in [step 2](#2-get-the-code)); otherwise starting this one replaces it. |
+| `CHATLENS_PUBLIC_URL` | **Required for phones and PCs.** Your address with `https://` and no path, e.g. `https://chatlens.example.com`. The value in `.env.example` is a placeholder: replace it. ChatLens refuses requests for any other host name (421), and PCs connect back to this address. No DNS or HTTPS yet? Comment it out and [try it first](#try-it-before-dns-and-https). |
 | `CHATLENS_ALLOWED_HOSTS` | Optional extra names, comma separated, as `host[:port]` without `https://`, e.g. `chatlens.lan:4477`. |
 | `CHATLENS_AUTH` | `builtin` (default): ChatLens's own password page. `proxy`: only if a login proxy (Authelia, oauth2-proxy, Cloudflare Access...) protects ChatLens; see [6c](#6c-behind-a-login-proxy-chatlens_authproxy). Never `none` on a server. |
 | `CHATLENS_ADMIN_PASSWORD` | Optional: set the owner password on first start instead of using the setup code (8+ characters). Delete the line after the first start. |
@@ -67,7 +75,7 @@ nano .env        # or any editor
 | `CHATLENS_PUSH_SUBJECT` | Optional: a contact for push services, `mailto:you@example.com`. |
 | `TZ` | Your time zone, e.g. `America/Chicago`. |
 | `CHATLENS_UID`, `CHATLENS_GID` | The user the container runs as (default 1000). Set these to the output of `id -u` and `id -g` if yours aren't 1000. |
-| `CHATLENS_HOST_PORT` | Host port for `http://127.0.0.1:4477` (published on 127.0.0.1 only). |
+| `CHATLENS_HOST_PORT` | Host port for `http://127.0.0.1:4477` (published on 127.0.0.1 only). Change it if 4477 is taken, e.g. by another ChatLens. Wherever this guide says `127.0.0.1:4477` on the server, use your port. |
 | `COMPOSE_FILE` | Uncomment to add Caddy for HTTPS ([6a](#6a-caddy-automatic-https-recommended)). |
 | `CHATLENS_SERVER_NAME`, `CHATLENS_PC_NAME`, `CHATLENS_CONTEXT` | Optional wording for the assistant's instructions. |
 
@@ -112,7 +120,31 @@ The first build takes a few minutes. The log ends with a box like this:
 ```
 
 Keep it for [step 7](#7-create-the-owner-password). Check that the server is up with
-`curl -s http://127.0.0.1:4477/healthz` (prints `ok`).
+`curl -s http://127.0.0.1:4477/healthz` (prints `ok`; use your `CHATLENS_HOST_PORT` instead of 4477 if you set
+one). The log line `ChatLens listening on port 4477 inside the container` names the container's own port, which
+stays 4477; the same line gives the address on the server, `http://127.0.0.1:<CHATLENS_HOST_PORT>`.
+
+### Try it before DNS and HTTPS
+
+You can look around before the domain and certificate are ready:
+
+1. In `.env`, comment out the placeholder: `# CHATLENS_PUBLIC_URL=https://chatlens.example.com`. Leave `COMPOSE_FILE`
+   commented out too (Caddy needs the real domain). Run `docker compose up -d --build`.
+2. Open ChatLens at `http://127.0.0.1:4477` (your `CHATLENS_HOST_PORT`): in a browser on the server itself, or
+   from your own computer through an SSH tunnel:
+
+   ```bash
+   ssh -N -L 4477:127.0.0.1:4477 you@your-server     # then open http://127.0.0.1:4477 on this computer
+   ```
+
+3. Do steps 7 and 8 as written. In step 9, **Add a PC** builds the command from the browser's address
+   (`http://127.0.0.1:4477`), so it only works on a PC where that address reaches the server: the one running the
+   tunnel. Settings warns that the address is not HTTPS; that is expected here. Phones, Web Push and other PCs
+   need the HTTPS address.
+
+When DNS and HTTPS are ready, set `CHATLENS_PUBLIC_URL` (step 6) and run `docker compose up -d`. A PC paired
+through the tunnel keeps connecting to `http://127.0.0.1:4477`; run **Add a PC**'s new command on it once to move
+it to the HTTPS address (it re-pairs in place).
 
 ## 6. HTTPS
 
@@ -376,8 +408,7 @@ installed app.
 
 ```bash
 cd chatlens
-docker compose down -v          # stops ChatLens (and Caddy) and deletes Caddy's certificate volumes
-docker image rm chatlens:latest
+docker compose down -v --rmi local   # stops ChatLens (and Caddy), deletes Caddy's certificate volumes and the built image
 sudo rm -rf chatlens-data       # deletes every synced transcript and setting
 docker volume rm chatlens-android-sdk chatlens-android-gradle 2>/dev/null; rm -rf ~/.chatlens-android
 ```

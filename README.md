@@ -84,7 +84,8 @@ On a Linux server with Docker Compose 2.24+ and a domain pointing at it:
 
 ```bash
 git clone https://github.com/falco1717/chatlens.git && cd chatlens
-cp .env.example .env            # set CHATLENS_PUBLIC_URL; uncomment COMPOSE_FILE for automatic HTTPS
+cp .env.example .env            # set CHATLENS_PUBLIC_URL; uncomment COMPOSE_FILE for automatic HTTPS;
+                                # another ChatLens on this host? change COMPOSE_PROJECT_NAME first
 mkdir -p chatlens-data
 docker compose up -d --build
 docker compose logs chatlens    # the one-time setup code
