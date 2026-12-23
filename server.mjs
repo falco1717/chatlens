@@ -372,8 +372,15 @@ const projectsCtx = {
 };
 
 // ---------- phone and app notifications (Web Push) ----------
+// When Claude last replied in a chat (null: not yet); undefined for a session that isn't a chat ChatLens has.
+function replyAt(sid) {
+  const s = index.get(sid);
+  if (!s) return undefined;
+  for (let k = s.messages.length - 1; k >= 0; k--) { const m = s.messages[k]; if (m.role === 'assistant' && !m.sidechain && m.text) return m.ts || null; }
+  return null;
+}
 // A notification names the chat as the sidebar does, and its folder for permission requests.
-const push = new PushService({ dataDir: DATA, subject: process.env.CHATLENS_PUSH_SUBJECT, describe: (sid) => {
+const push = new PushService({ dataDir: DATA, subject: process.env.CHATLENS_PUSH_SUBJECT, replyAt, describe: (sid) => {
   const s = index.get(sid);
   const f = String(s?.desktop?.folder || s?.cwd || '');
   const c = s ? null : conversations.find((x) => x.mode === 'pc' && x.sessionId === sid);
@@ -388,7 +395,8 @@ setInterval(async () => {
   try {
     const live = await liveSessions();
     if (live.stale) return;
-    for (const l of live.sessions) if (l.status && l.status !== 'idle') await index.refreshSession(l.sessionId).catch(() => {});
+    if (live.sessions.some((l) => !index.get(l.sessionId)) || [...push.stopped.keys()].some((sid) => !index.get(sid))) await index.ensureFresh(); // perhaps a chat that just started
+    for (const sid of new Set([...live.sessions.filter((l) => l.status && l.status !== 'idle').map((l) => l.sessionId), ...push.stopped.keys()])) await index.refreshSession(sid).catch(() => {});
     push.tick(new Map(live.sessions.map((l) => [l.sessionId, liveInfo(l)])));
   } catch (e) { console.error('push watch:', e.message); } finally { pushLooking = false; }
 }, 4000).unref();
@@ -1018,7 +1026,7 @@ async function handle(req, res) {
     if (url.searchParams.has('brief')) {
       // What the page needs to notice replies finishing and Claude waiting for you (polled while the tab is hidden).
       await index.ensureFresh();
-      return json(res, 200, { at: live.at, stale: live.stale, sessions: live.sessions.map((l) => ({ session_id: l.sessionId, ...liveInfo(l) })) });
+      return json(res, 200, { at: live.at, stale: live.stale, sessions: live.sessions.filter((l) => index.get(l.sessionId)).map((l) => ({ session_id: l.sessionId, ...liveInfo(l) })) });
     }
     return json(res, 200, live);
   }
