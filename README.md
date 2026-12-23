@@ -20,6 +20,10 @@ when it's done. It looks and works like the Code tab of the Claude desktop app.
   rewind or edit a message.
 - **Cards for Claude's requests.** Permission requests, multiple-choice questions and plans to review appear as
   cards you can answer, as in the desktop app.
+- **Projects.** Put a folder and its git repository (GitHub, GitLab, your own server, any host) on one page with the
+  chats that work on it, see in plain words whether there is new work to pull, and pass work on: **Pick up** pulls
+  what was pushed and starts a chat that continues from the hand-off note; **Hand off** has Claude write the note,
+  commit and push. See [docs/PROJECTS.md](docs/PROJECTS.md).
 - **Panes.** Changes (the diff of what Claude edited), the plan, and background tasks.
 - **Claude desktop app integration.** A chat open in the desktop app gets your message relayed into its window
   live, or taken over with **Send as me** so your message counts as yours. Chats started in ChatLens can be added
@@ -62,6 +66,15 @@ there) or **hosted** on a server, with one agent on each PC:
   `lib/agent.mjs` is the built-in assistant (Claude Agent SDK); `lib/pcs.mjs` pairs PCs and serves `/agent/*`;
   `sync/chatlens-sync.mjs` is the PC agent; `lib/auth.mjs` is the sign-in.
 
+## Projects
+
+A ChatLens project is a folder on a PC plus its git repository. The repository is the hand-off point: someone (a
+teammate, you on another PC, a claude.ai cloud thread) pushes, and a chat on this PC picks up from there, and the
+reverse. **What carries over is the work and a note, `HANDOFF.md`, not the conversation**, and nothing syncs with
+claude.ai's own Projects. ChatLens itself only ever fetches, fast-forwards, switches to a pushed branch or clones; it
+doesn't touch a folder with uncommitted work, and nothing is pushed until you press **Commit and push** in the
+hand-off window. Details, limits and git sign-in: **[docs/PROJECTS.md](docs/PROJECTS.md)**.
+
 ## Quick start: local, on one PC
 
 Needs Node.js 20+ and Claude Code installed and signed in (the CLI at `%USERPROFILE%\.local\bin\claude.exe`, or the
@@ -100,6 +113,8 @@ options, is in **[docs/INSTALL.md](docs/INSTALL.md)**.
 - [INSTALL.md](docs/INSTALL.md): hosted install step by step, HTTPS, attaching PCs, notifications, updating,
   backups, uninstalling
 - [ANDROID.md](docs/ANDROID.md): building and installing the Android app
+- [PROJECTS.md](docs/PROJECTS.md): projects, picking up and handing off work through git, sign-in to GitHub and GitLab
+  on the PC
 - [SECURITY.md](docs/SECURITY.md): what is exposed, sign-in modes, PC tokens, recommendations
 - [CONFIGURATION.md](docs/CONFIGURATION.md): every environment variable, server and PC agent
 - [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems and exact fixes

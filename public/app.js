@@ -81,6 +81,7 @@ async function loadChats() {
   list.scrollTop = top;
   renderStats();
   if (state.chat) { updateLivePill(); scheduleTail(); sbNoteViewed(); renderHeaderExtras(); }
+  if (typeof projTick === 'function') projTick();
 }
 
 const liveDot = (l) => `<i class="ldot ${l.status === 'busy' ? 'busy' : ''}" title="${l.status === 'busy' ? 'Working now' : 'Open, idle'}"></i>`;
@@ -279,7 +280,7 @@ $('#q').addEventListener('keydown', async (e) => {
 for (const id of ['showArchived', 'showForks']) { $('#' + id).checked = !!ls.get(id, false); $('#' + id).addEventListener('change', () => ls.set(id, $('#' + id).checked)); }
 
 async function loadProjects() {
-  const ps = await api('/api/projects');
+  const ps = await api('/api/transcript-folders');
   $('#project').innerHTML = '<option value="">All projects</option>' + ps.map((p) => `<option value="${esc(p.project)}">${esc(p.cwd || p.project)} (${p.count})</option>`).join('');
 }
 
@@ -2191,6 +2192,8 @@ $('#btnStop').onclick = () => { if (state.streaming?.convId) api('/api/stop', { 
 
 // ---------------- routing & boot ----------------
 function route() {
+  if (/^#\/projects?(\/|$)/.test(location.hash)) return showProjects(location.hash);
+  if (state.projPage) leaveProjects();
   if (location.hash === '#/new') return showNewChat();
   const m = location.hash.match(/^#\/chat\/([\w-]+)(?:\/sub\/([\w-]+))?(?:@(\d+))?/);
   if (!m) return;
@@ -3157,13 +3160,13 @@ function applyChatSettings() {
 function drawEnvChips() {
   const li = state.chat && state.byId?.get(state.chat.session_id);
   const full = state.newChat ? '' : li?.folder || li?.cwd || state.chat?.cwd || '';
-  const env = !state.newChat && state.details?.sid === state.chat?.session_id ? state.details.d.env?.name : null;
+  const env = !state.newChat && state.chat && state.details?.sid === state.chat.session_id ? state.details.d.env?.name : null;
   const name = state.newChat ? 'New session' : env || (li ? folderLabel(li) : baseName(full)) || 'No folder';
   const e = $('#replyEnv');
   e.innerHTML = `<svg><use href="#i-cz-${env ? 'cube' : 'folder'}"/></svg><span>${esc(name)}</span>`;
   e.title = full || '';
   const multi = state.pcs?.length > 1;
-  const where = state.newChat ? ((state.hosted && state.pcs?.length === 1 ? state.pcs[0].name : state.pcName) || 'your PC') : PC();
+  const where = state.newChat ? (state.newChat.project?.pc_name || (state.hosted && state.pcs?.length === 1 ? state.pcs[0].name : state.pcName) || 'your PC') : PC();
   const pc = $('#replyPc');
   pc.innerHTML = `<svg><use href="#i-cz-laptop"/></svg><span>${esc(state.hosted || multi ? where : 'Local')}</span>`;
   pc.title = state.hosted || multi ? 'The PC this chat runs on' : `Runs on ${where}`;
@@ -3323,7 +3326,7 @@ function renderDetails() {
   if (!box || state.sideTab !== 'details') return;
   const c = state.chat;
   if (state.newChat || c?._new) {
-    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.pcName || 'your PC')} in the folder you pick, with the model and permission mode picked under the message box. Its environment, tasks and files show here once it starts.</p></div>`;
+    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.newChat?.project?.pc_name || state.pcName || 'your PC')} in ${state.newChat?.project ? 'this project’s folder' : 'the folder you pick'}, with the model and permission mode picked under the message box. Its environment, tasks and files show here once it starts.</p></div>`;
     return;
   }
   if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, connectors, outputs and changes.</div>'; return; }
@@ -3525,13 +3528,14 @@ $('#btnNewChat').addEventListener('click', (e) => { if (location.hash === '#/new
 async function startNewChat(text) {
   if (uploading('reply')) return replyNotice('Wait for the attachments to finish uploading.');
   if (!text && !readyFiles('reply').length) return;
-  const sel = $('#ncFolder');
+  const sel = $('#ncFolder'), proj = state.newChat.project; // a project's page starts chats in its own folder
   let pc = '', cwd = '';
-  if (sel.value === 'other') cwd = $('#ncOther').value.trim(); else [pc, cwd] = JSON.parse(sel.value);
+  if (proj) [pc, cwd] = [proj.pc, proj.folder];
+  else if (sel.value === 'other') cwd = $('#ncOther').value.trim(); else [pc, cwd] = JSON.parse(sel.value);
   if (!cwd) return replyNotice('Type the full path of a folder on the PC.');
   let conv;
   try { conv = await api('/api/new-chat', { method: 'POST', body: JSON.stringify({ cwd, pc: pc || null }) }); } catch (err) { return replyNotice(esc(err.message)); }
-  if (sel.value !== 'other') ls.set('newChatFolder', sel.value);
+  if (sel && sel.value !== 'other') ls.set('newChatFolder', sel.value);
   const sid = conv.sessionId;
   const opts = state.chatOpts.get('__new');
   if (opts) state.chatOpts.set(sid, opts);
@@ -4135,11 +4139,11 @@ async function cmdBtw(question) {
     showCard('Side question', `<div class="btwQ">${esc(question)}</div><div class="cmdNote">Couldn't ask: ${esc(err.message)}</div>`);
   }
 }
-async function cmdMemory() {
-  const sid = state.chat.session_id;
+// base: which files (the open chat's folder, or a project's from its page)
+async function cmdMemory(base = `/api/chat/${state.chat.session_id}/memory`) {
   showCard('Memory', '<div class="cmdNote">Reading the memory files on the PC…</div>');
   let files;
-  try { files = (await api(`/api/chat/${sid}/memory`)).files || []; } catch (err) { return showCard('Memory', `<div class="cmdNote">Couldn't read them: ${esc(err.message)}</div>`); }
+  try { files = (await api(base)).files || []; } catch (err) { return showCard('Memory', `<div class="cmdNote">Couldn't read them: ${esc(err.message)}</div>`); }
   const c = showCard('Memory', files.map((f, k) => `<div class="memFile"><div class="memHead"><b>${esc(f.label)}</b><span class="memPath">${esc(f.path)}</span><button type="button" class="linkish" data-mem-edit="${k}">${f.exists ? 'Edit' : 'Create'}</button></div>${f.exists ? `<pre class="memText">${esc(f.text.length > 4000 ? f.text.slice(0, 4000) + '\n…' : f.text)}</pre>` : '<div class="cmdNote">Not created yet.</div>'}</div>`).join('') || '<div class="cmdNote">No memory files for this folder.</div>');
   c.querySelectorAll('[data-mem-edit]').forEach((b) => (b.onclick = () => {
     const f = files[Number(b.dataset.memEdit)];
@@ -4148,10 +4152,10 @@ async function cmdMemory() {
     b.remove();
     box.insertAdjacentHTML('beforeend', `<textarea class="memEdit" spellcheck="false"></textarea><div class="memBtns"><button type="button" class="btn primary" data-mem-save>Save</button><button type="button" class="linkish" data-mem-cancel>Cancel</button><span class="memMsg"></span></div>`);
     const ta = box.querySelector('.memEdit'); ta.value = f.text; ta.focus();
-    box.querySelector('[data-mem-cancel]').onclick = () => cmdMemory();
+    box.querySelector('[data-mem-cancel]').onclick = () => cmdMemory(base);
     box.querySelector('[data-mem-save]').onclick = async () => {
       const msg = box.querySelector('.memMsg'); msg.textContent = 'Saving…';
-      try { await api(`/api/chat/${sid}/memory`, { method: 'PUT', body: JSON.stringify({ path: f.path, text: ta.value }) }); cmdMemory(); }
+      try { await api(base, { method: 'PUT', body: JSON.stringify({ path: f.path, text: ta.value }) }); cmdMemory(base); }
       catch (err) { msg.textContent = 'Not saved: ' + err.message; }
     };
   }));
@@ -4280,6 +4284,7 @@ function turnFinished(p) {
   if (r.relay?.ok || r.error === 'Stopped.') return;
   const ask = r.tools.find((t) => t.name === 'AskUserQuestion');
   if (ask) { endedOnQuestion.set(p.sessionId, Date.now()); return notify('question', p.sessionId, firstQuestion(ask.input) || 'Claude is asking you a question', ask.id); }
+  if (!r.error && typeof projTurnDone === 'function') projTurnDone(p.sessionId);
   notify('idle', p.sessionId, r.error ? `Claude hit an error: ${String(r.error).slice(0, 180)}` : 'Claude finished a task');
 }
 // "Allow Claude to run npm test?", in the desktop app's words.
@@ -4377,6 +4382,8 @@ function mentionAt() {
 // Which folder to list: the open chat's, or the one picked for a new chat.
 function mentionSource() {
   if (state.newChat) {
+    const pr = state.newChat.project;
+    if (pr) return `cwd=${encodeURIComponent(pr.folder)}&pc=${encodeURIComponent(pr.pc)}`;
     const sel = $('#ncFolder');
     if (!sel) return null;
     if (sel.value === 'other') { const cwd = $('#ncOther').value.trim(); return cwd ? `cwd=${encodeURIComponent(cwd)}` : null; }
@@ -5346,6 +5353,7 @@ function sessionMenu(c) {
       { label: 'New section', act: () => sbNewSection(c) },
       c.group && { label: `Remove from ${c.group}`, act: () => sbMove(c, null) },
     ] },
+    { label: 'Move to project', disabled: !!c._new, sub: () => projMenu(c) },
     '-',
     mqPhone.matches && state.chat?.session_id === id && { label: $('#chatHeader').classList.contains('tools-open') ? 'Hide find and view' : 'Find and view', act: toggleTools },
     { label: 'Fork', key: 'f', disabled: !!c._new, act: () => sbFork(c) },

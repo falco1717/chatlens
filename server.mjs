@@ -17,6 +17,7 @@ import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/si
 import { PushService, handlePush } from './lib/push.mjs';
 import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
 import { DownloadLinks } from './lib/downloads.mjs';
+import { ProjectStore, handleProjects } from './lib/projects.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CHATLENS_PORT || 4477);
@@ -362,6 +363,14 @@ const sidebarCtx = {
   titleOf: (s) => { const t = sidebar.s.titles[s.id], d = s.desktop; return t?.title && (!d?.title || !d.titleAt || Date.parse(t.at) >= d.titleAt) ? t.title : s.title; },
 };
 
+// ---------- projects: folders on a PC, with their chats and git repository ----------
+const projectsCtx = {
+  store: new ProjectStore(DATA), index, json, readBody, pcJob,
+  // A PC that hasn't synced for two minutes is off or disconnected: say so at once instead of waiting for it.
+  pcs: () => (pcs ? pcs.list().map((x) => ({ id: x.id, name: x.name, online: !!x.lastSync && Date.now() - new Date(x.lastSync).getTime() < 150000 })) : [{ id: 'local', name: os.hostname(), online: true }]),
+  running: () => new Set([...turnFacts()].filter(([, f]) => f.running).map(([id]) => id)),
+};
+
 // ---------- phone and app notifications (Web Push) ----------
 // A notification names the chat as the sidebar does, and its folder for permission requests.
 const push = new PushService({ dataDir: DATA, subject: process.env.CHATLENS_PUSH_SUBJECT, describe: (sid) => {
@@ -398,7 +407,7 @@ function attach(req, res, t, from) {
 
 // ---------- helpers ----------
 // Pages compare this with the build they loaded and reload themselves after a deploy.
-const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'settings.js', 'style.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+const BUILD = crypto.createHash('sha1').update(['index.html', 'app.js', 'composer.js', 'panes.js', 'settings.js', 'projects.js', 'style.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(ROOT, 'public', f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
 const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const STATIC = {
   '/': path.join(ROOT, 'public', 'index.html'),
@@ -406,6 +415,7 @@ const STATIC = {
   '/composer.js': path.join(ROOT, 'public', 'composer.js'),
   '/panes.js': path.join(ROOT, 'public', 'panes.js'),
   '/settings.js': path.join(ROOT, 'public', 'settings.js'),
+  '/projects.js': path.join(ROOT, 'public', 'projects.js'),
   '/style.css': path.join(ROOT, 'public', 'style.css'),
   '/icon.svg': path.join(ROOT, 'public', 'icon.svg'),
   '/manifest.webmanifest': path.join(ROOT, 'public', 'manifest.webmanifest'),
@@ -785,7 +795,9 @@ async function handle(req, res) {
   }
   if (p === '/api/sidebar' || p.startsWith('/api/sidebar/')) return handleSidebar(req, res, p, sidebarCtx);
   if (p.startsWith('/api/push/')) return handlePush(req, res, p, { push, json, readBody });
-  if (p === '/api/projects') return json(res, 200, index.projects());
+  // Folders with transcripts, for the sidebar's filter.
+  if (p === '/api/transcript-folders') return json(res, 200, index.projects());
+  if (p === '/api/projects' || p.startsWith('/api/projects/')) return handleProjects(req, res, p, url, projectsCtx);
   if (p === '/api/uploads' && req.method === 'POST') {
     try {
       const data = await readRaw(req, MAX_FILE);
