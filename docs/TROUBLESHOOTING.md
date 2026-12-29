@@ -123,8 +123,8 @@ also stop the `wscript.exe` running `start-sync-hidden.vbs`), then run
 **Connected, but a chat is missing**
 
 - The list mirrors the desktop app's sidebar: on a PC with the desktop app, chats that never appeared in the
-  desktop app (for example ones started in a terminal) are hidden. Tick **all transcripts** in the filters under
-  the search box (and **archived** for archived chats).
+  desktop app (for example ones started in a terminal) are hidden. Choose **More > Show all transcripts** in the
+  sidebar (and **Show archived** for archived chats).
 - With several PCs, the list shows one PC at a time: check the PC picker at the top of the sidebar.
 
 ## Notifications don't arrive

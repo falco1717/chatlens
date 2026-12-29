@@ -248,13 +248,13 @@ function renderList() {
   const project = $('#project').value;
   const showArchived = $('#showArchived').checked, showForks = $('#showForks').checked;
   const activeId = state.chat?.session_id;
-  drawPcPick();
+  drawPcPick(); drawSbChips();
 
   if (state.searchResults) {
     const r = state.searchResults;
     $('#searchBanner').classList.remove('hidden');
     $('#searchBanner').innerHTML = `<span>${plural(r.total_hits, 'match', 'matches')} in ${plural(r.total_sessions, 'chat')} for “${esc(r.q)}”</span><a href="#" id="clearSearch">clear</a>`;
-    $('#clearSearch').onclick = (e) => { e.preventDefault(); state.searchResults = null; renderList(); };
+    $('#clearSearch').onclick = (e) => { e.preventDefault(); $('#q').value = ''; state.searchResults = null; renderList(); closeSearch(); };
     list.innerHTML = r.results.map((x) => `
       <div class="item ${x.session_id === activeId ? 'active' : ''}" data-id="${x.session_id}" data-i="${x.hits[0]?.index ?? ''}" data-sub="${x.hits[0]?.subagent_id ?? ''}">
         <div class="t">${esc(x.title)}</div>
@@ -337,7 +337,7 @@ $('#q').addEventListener('keydown', async (e) => {
     const q = $('#q').value.trim();
     if (!q) { state.searchResults = null; return renderList(); }
     await runSearch(q, $('#regex').checked);
-  } else if (e.key === 'Escape') { $('#q').value = ''; state.searchResults = null; renderList(); }
+  } else if (e.key === 'Escape') { $('#q').value = ''; state.searchResults = null; renderList(); closeSearch(); $('#btnSearch').focus(); }
 });
 ['#project', '#showArchived', '#showForks'].forEach((s) => $(s).addEventListener('change', renderList));
 // "archived" and "all transcripts" (CLI-only chats too) stay ticked across reloads.
@@ -346,7 +346,7 @@ for (const id of ['showArchived', 'showForks']) { $('#' + id).checked = !!ls.get
 async function loadProjects() {
   const pc = curPc(), ps = await api('/api/transcript-folders?pc=' + encodeURIComponent(pc));
   if (pc !== curPc()) return;
-  $('#project').innerHTML = '<option value="">All projects</option>' + ps.map((p) => `<option value="${esc(p.project)}">${esc(p.cwd || p.project)} (${p.count})</option>`).join('');
+  $('#project').innerHTML = '<option value="">All folders</option>' + ps.map((p) => `<option value="${esc(p.project)}">${esc(p.cwd || p.project)} (${p.count})</option>`).join('');
 }
 
 // ---------------- transcript viewer ----------------
@@ -1551,10 +1551,6 @@ $('#tabbar').addEventListener('click', (e) => {
   if (b.dataset.go === 'claude') openClaude(state.sideTab); else setView(b.dataset.go);
 });
 $('#btnBack').onclick = () => setView('list');
-$('#btnFilters').onclick = () => {
-  const open = $('#sidebar').classList.toggle('filters-open');
-  $('#btnFilters').setAttribute('aria-expanded', open);
-};
 // Phone: find, subagents and the transcript view sit behind the header's … menu.
 const toggleTools = () => $('#chatHeader').classList.toggle('tools-open');
 
@@ -2311,12 +2307,15 @@ function drawSync() {
   if (!s) return;
   const p = state.pcs?.find((x) => x.id === curPc());
   const sync = p ? (p.lastSync ? { at: p.lastSync, from: p.name } : null) : s.sync;
-  el.textContent = plural(p && state.chatsLoaded ? state.chats.filter(onPc).length : s.chats, 'chat');
+  const count = plural(p && state.chatsLoaded ? state.chats.filter(onPc).length : s.chats, 'chat');
+  // Nothing to say while all is well: the details are the name's tooltip.
+  el.textContent = ''; el.style.color = '';
+  $('.brandText').title = count;
   if (!s.hosted) return;
   const ago = sync ? Math.max(0, Math.round((Date.now() - new Date(sync.at)) / 1000)) : null;
-  el.textContent += ago == null ? ' · never synced' : ` · synced ${ago < 90 ? ago + 's' : Math.round(ago / 60) + 'm'} ago`;
-  el.title = sync ? `Last sync from ${sync.from} at ${new Date(sync.at).toLocaleString()}` : 'The sync agent on your PC has not connected yet';
-  el.style.color = ago == null || ago > 180 ? 'var(--err)' : '';
+  const when = ago == null ? 'never synced' : `synced ${ago < 90 ? ago + 's' : ago < 5400 ? Math.round(ago / 60) + 'm' : ago < 172800 ? Math.round(ago / 3600) + 'h' : Math.round(ago / 86400) + 'd'} ago`;
+  $('.brandText').title = `${count} · ${when}\n` + (sync ? `Last sync from ${sync.from} at ${new Date(sync.at).toLocaleString()}` : 'The sync agent on your PC has not connected yet');
+  if (ago == null || ago > 180) { el.textContent = `Offline · ${when}`; el.style.color = 'var(--err)'; }
 }
 async function pollStatus() {
   try {
@@ -5167,7 +5166,7 @@ function sbEmptyKind() {
   return 'none';
 }
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-sb-showall]')) { $('#q').value = ''; $('#project').value = ''; state.searchResults = null; renderList(); }
+  if (e.target.closest('[data-sb-showall]')) { $('#q').value = ''; $('#project').value = ''; state.searchResults = null; renderList(); closeSearch(); }
   if (e.target.closest('[data-sb-viewarchived]')) { $('#showArchived').checked = true; renderList(); }
 });
 
@@ -5465,7 +5464,7 @@ function sbOpenMenu(items, at, { label = 'Menu', onClose } = {}) {
     if (!its.some((x) => x !== '-' && x.checked != null)) el.classList.add('noChecks'); // no tick column, like the app's row menu
     el.innerHTML = (phone && level ? '<button type="button" class="ctxItem back" data-back role="menuitem"><svg><use href="#i-back"/></svg><span class="l">Back</span></button><div class="ctxSep"></div>' : '')
       + its.map((x, k) => (x === '-' ? '<div class="ctxSep" role="separator"></div>'
-        : `<button type="button" class="ctxItem ${x.danger ? 'danger' : ''}" role="${x.checked != null ? 'menuitemcheckbox' : 'menuitem'}" ${x.checked != null ? `aria-checked="${!!x.checked}"` : ''} data-k="${k}" ${x.disabled ? 'aria-disabled="true"' : ''} ${x.disabled && x.reason ? `title="${esc(x.reason)}"` : ''}>`
+        : `<button type="button" class="ctxItem ${x.danger ? 'danger' : ''}" role="${x.checked != null ? 'menuitemcheckbox' : 'menuitem'}" ${x.checked != null ? `aria-checked="${!!x.checked}"` : ''} data-k="${k}" ${x.disabled ? 'aria-disabled="true"' : ''} ${(x.disabled && x.reason) || x.title ? `title="${esc((x.disabled && x.reason) || x.title)}"` : ''}>`
           + `<span class="ck">${x.checked ? '<svg><use href="#i-check"/></svg>' : ''}</span><span class="l">${esc(x.label)}</span>`
           + (x.sub ? '<svg class="sub"><use href="#i-right"/></svg>' : x.key ? `<kbd>${esc(x.keyLabel || x.key.toUpperCase())}</kbd>` : x.note ? `<span class="nt">${esc(x.note)}</span>` : '') + '</button>')).join('');
     root.appendChild(el);
@@ -5612,21 +5611,52 @@ function sbGroupSortMenu() {
     { label: 'New section', act: () => sbNewSection(null) },
   ];
 }
-(() => { // the Group and sort button beside the search box
-  const box = document.querySelector('#sidebar .searchBox');
-  if (!box) return;
-  const row = document.createElement('div');
-  row.className = 'sbSearchRow';
-  box.replaceWith(row);
-  row.appendChild(box);
-  const b = document.createElement('button');
-  b.type = 'button'; b.id = 'sbGroupSort'; b.className = 'icon sbGroupSort';
-  b.title = 'Group and sort'; b.setAttribute('aria-label', 'Group and sort');
-  b.innerHTML = '<svg><use href="#i-sortlines"/></svg>';
-  row.appendChild(b);
-  b.addEventListener('click', () => { const r = b.getBoundingClientRect(); b.setAttribute('aria-expanded', 'true'); sbOpenMenu(sbGroupSortMenu(), { x: r.left, y: r.bottom + 4 }, { label: 'Group and sort', onClose: () => b.setAttribute('aria-expanded', 'false') }); });
-  $('#q').title = 'Search sessions: filters titles as you type; press Enter to search inside messages';
-})();
+// ---- Search: a row like the others that turns into the box, and back once it's empty ----
+function openSearch() {
+  $('#btnSearch').classList.add('hidden'); $('#searchRow').classList.remove('hidden');
+  $('#q').focus(); $('#q').select();
+}
+function closeSearch() {
+  if ($('#q').value.trim() || state.searchResults) return;
+  $('#btnSearch').classList.remove('hidden'); $('#searchRow').classList.add('hidden');
+}
+$('#btnSearch').onclick = openSearch;
+$('#searchRow').addEventListener('focusout', (e) => { if (!$('#searchRow').contains(e.relatedTarget) && document.hasFocus()) closeSearch(); });
+
+// ---- More: what the list shows ----
+function sbSetFilter(id, v) {
+  const el = $('#' + id);
+  if (el.type === 'checkbox') el.checked = v; else el.value = v;
+  el.dispatchEvent(new Event('change'));
+}
+const sbFolderName = (o) => baseName(o.textContent.replace(/ \(\d+\)$/, '').replace(/[\\/]+$/, ''));
+function sbMoreMenu() {
+  const folder = $('#project').value;
+  return [
+    { label: 'Folder', sub: () => [
+      { label: 'All folders', checked: !folder, act: () => sbSetFilter('project', '') }, '-',
+      ...[...$('#project').options].slice(1).map((o) => ({ label: sbFolderName(o), title: o.textContent, checked: o.value === folder, act: () => sbSetFilter('project', o.value) })),
+    ] },
+    { label: 'Group and sort', sub: () => sbGroupSortMenu() },
+    '-',
+    { label: 'Show archived', checked: $('#showArchived').checked, act: () => sbSetFilter('showArchived', !$('#showArchived').checked) },
+    { label: 'Show all transcripts', title: 'Every transcript on the PC, including ones the desktop app folds into a chat or never showed', checked: $('#showForks').checked, act: () => sbSetFilter('showForks', !$('#showForks').checked) },
+  ];
+}
+$('#btnMore').onclick = () => {
+  const b = $('#btnMore'), r = b.getBoundingClientRect();
+  b.setAttribute('aria-expanded', 'true');
+  sbOpenMenu(sbMoreMenu(), { x: r.right + 4, y: r.top }, { label: 'More', onClose: () => b.setAttribute('aria-expanded', 'false') });
+};
+function drawSbChips() {
+  const o = $('#project').selectedOptions[0], chips = [];
+  if (o?.value) chips.push(['project', sbFolderName(o), o.textContent]);
+  if ($('#showArchived').checked) chips.push(['showArchived', 'Archived', 'Archived chats are in the list']);
+  if ($('#showForks').checked) chips.push(['showForks', 'All transcripts', 'Every transcript on the PC is in the list']);
+  const html = chips.map(([id, name, tip]) => `<button type="button" class="sbChip" data-off="${id}" title="${esc(tip)} · Click to turn off" aria-label="${esc(name)}: turn off"><span>${esc(name)}</span><svg><use href="#i-close"/></svg></button>`).join('');
+  if ($('#sbChips')._html !== html) { $('#sbChips').innerHTML = html; $('#sbChips')._html = html; }
+}
+$('#sbChips').addEventListener('click', (e) => { const b = e.target.closest('[data-off]'); if (b) sbSetFilter(b.dataset.off, b.dataset.off === 'project' ? '' : false); });
 
 // ---- unread: a turn that ended while the chat wasn't on screen ----
 // The open chat counts as seen (on a phone, only while its screen is showing).

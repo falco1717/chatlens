@@ -18,8 +18,8 @@
 </head>
 <body data-view="list">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></symbol>
@@ -59,7 +59,7 @@
     <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-views" viewBox="0 0 24 24"><path d="M9.5 7h10M9.5 12h10M9.5 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4.5 7h1.5M4.5 12h1.5M4.5 17h1.5" stroke="currentColor" stroke-width="2.2"/></symbol>
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    <symbol id="i-projects" viewBox="0 0 24 24"><path d="M3.5 6.8c0-.9.7-1.6 1.6-1.6h4l2 2.3h7.8c.9 0 1.6.7 1.6 1.6v8.1c0 .9-.7 1.6-1.6 1.6H5.1c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="9.5" cy="13" r="1.5" fill="currentColor"/><circle cx="14.5" cy="13" r="1.5" fill="currentColor"/><path d="M9.5 13h5" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="i-projects" viewBox="0 0 24 24"><path d="M7 4h10M5 7.8h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="3.5" y="11.5" width="17" height="8.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
     <!-- settings navigation -->
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20c.8-3.6 3.8-5.5 7.5-5.5s6.7 1.9 7.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-gauge" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 12V7.5M12 12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -79,29 +79,27 @@
         <img src="/icon.svg" alt="" width="26" height="26">
         <div class="brandText"><span class="name">ChatLens</span><span id="indexStatus" class="status"></span></div>
         <button class="icon openSettings" aria-label="Settings" title="Settings"><svg><use href="#i-gear"/></svg></button>
-        <button id="btnFilters" class="icon onlyPhone" aria-label="Filters" aria-expanded="false"><svg><use href="#i-filter"/></svg></button>
       </div>
       <!-- Which PC you're working with (only with several PCs) -->
       <div id="pcPickRow" class="pcPickRow hidden">
         <button type="button" id="pcPick" class="pcPick" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-monitor"/></svg><span class="pcPickName"></span><i class="pcOff hidden"></i><span class="pcElse"></span><svg class="car"><use href="#i-down"/></svg></button>
       </div>
       <nav class="sideNav">
-        <a href="#/new" id="btnNewChat" class="navItem"><svg><use href="#i-new"/></svg><span>New chat</span></a>
-        <a href="#/projects" id="btnProjects" class="navItem"><svg><use href="#i-projects"/></svg><span>Projects</span></a>
-      </nav>
-      <div class="search">
-        <label class="searchBox">
+        <a href="#/new" id="btnNewChat" class="navItem"><svg><use href="#i-new"/></svg><span>New</span></a>
+        <button type="button" id="btnSearch" class="navItem"><svg><use href="#i-search"/></svg><span>Search</span></button>
+        <div id="searchRow" class="searchBox hidden">
           <svg><use href="#i-search"/></svg>
-          <input id="q" type="search" enterkeyhint="search" placeholder="Search sessions" autocomplete="off">
-        </label>
-        <div id="filters" class="filters">
-          <select id="project" aria-label="Project"><option value="">All projects</option></select>
-          <div class="checks">
-            <label class="pill"><input type="checkbox" id="regex"> regex</label>
-            <label class="pill"><input type="checkbox" id="showArchived"> archived</label>
-            <label class="pill" title="Every transcript on the PC, including ones the desktop app folds into a chat or never showed"><input type="checkbox" id="showForks"> all transcripts</label>
-          </div>
+          <input id="q" type="search" enterkeyhint="search" placeholder="Search sessions" autocomplete="off" title="Filters titles as you type; press Enter to search inside messages">
+          <label class="rx" title="Regular expression (for searching inside messages)"><input type="checkbox" id="regex" aria-label="Regular expression"><span aria-hidden="true">.*</span></label>
         </div>
+        <a href="#/projects" id="btnProjects" class="navItem"><svg><use href="#i-projects"/></svg><span>Projects</span></a>
+        <button type="button" id="btnMore" class="navItem" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-more"/></svg><span>More</span></button>
+      </nav>
+      <!-- What narrows or widens the list right now, each with a ✕ (set under More) -->
+      <div id="sbChips" class="sbChips"></div>
+      <div hidden>
+        <select id="project" aria-label="Folder"><option value="">All folders</option></select>
+        <input type="checkbox" id="showArchived"><input type="checkbox" id="showForks">
       </div>
       <div id="searchBanner" class="banner hidden"></div>
       <div id="chatList" class="list"><div class="group">Loading chats…</div></div>

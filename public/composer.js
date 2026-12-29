@@ -628,7 +628,7 @@ function shortcutSearch() {
   if (typeof globalThis.openCommandPalette === 'function') return globalThis.openCommandPalette();
   if (mqPhone.matches) setView('list');
   document.body.classList.remove('sidebar-hidden');
-  $('#q').focus(); $('#q').select();
+  openSearch();
 }
 // Previous / next session in the sidebar's order.
 function stepChat(dir) {
