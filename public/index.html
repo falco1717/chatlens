@@ -81,6 +81,10 @@
         <button class="icon openSettings" aria-label="Settings" title="Settings"><svg><use href="#i-gear"/></svg></button>
         <button id="btnFilters" class="icon onlyPhone" aria-label="Filters" aria-expanded="false"><svg><use href="#i-filter"/></svg></button>
       </div>
+      <!-- Which PC you're working with (only with several PCs) -->
+      <div id="pcPickRow" class="pcPickRow hidden">
+        <button type="button" id="pcPick" class="pcPick" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-monitor"/></svg><span class="pcPickName"></span><i class="pcOff hidden"></i><span class="pcElse"></span><svg class="car"><use href="#i-down"/></svg></button>
+      </div>
       <nav class="sideNav">
         <a href="#/new" id="btnNewChat" class="navItem"><svg><use href="#i-new"/></svg><span>New chat</span></a>
         <a href="#/projects" id="btnProjects" class="navItem"><svg><use href="#i-projects"/></svg><span>Projects</span></a>
@@ -91,7 +95,6 @@
           <input id="q" type="search" enterkeyhint="search" placeholder="Search sessions" autocomplete="off">
         </label>
         <div id="filters" class="filters">
-          <select id="pcFilter" aria-label="PC" class="hidden"><option value="">All PCs</option></select>
           <select id="project" aria-label="Project"><option value="">All projects</option></select>
           <div class="checks">
             <label class="pill"><input type="checkbox" id="regex"> regex</label>

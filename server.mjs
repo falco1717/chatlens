@@ -804,7 +804,7 @@ async function handle(req, res) {
   if (p === '/api/sidebar' || p.startsWith('/api/sidebar/')) return handleSidebar(req, res, p, sidebarCtx);
   if (p.startsWith('/api/push/')) return handlePush(req, res, p, { push, json, readBody });
   // Folders with transcripts, for the sidebar's filter.
-  if (p === '/api/transcript-folders') return json(res, 200, index.projects());
+  if (p === '/api/transcript-folders') return json(res, 200, index.projects(url.searchParams.get('pc') || undefined));
   if (p === '/api/projects' || p.startsWith('/api/projects/')) return handleProjects(req, res, p, url, projectsCtx);
   if (p === '/api/uploads' && req.method === 'POST') {
     try {
@@ -820,7 +820,11 @@ async function handle(req, res) {
       return json(res, 200, { code, expires, address: originOf(req), publicUrl: !!publicHost, command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${originOf(req)}/agent/install.ps1?code=${code}' | iex"` });
     }
     const del = p.match(/^\/api\/pcs\/([a-f0-9]{12})$/);
-    if (del && req.method === 'DELETE') return pcs.remove(del[1]) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' });
+    if (del && req.method === 'DELETE') {
+      if (!pcs.remove(del[1])) return json(res, 404, { error: 'not found' });
+      index.dropPc(del[1]);
+      return json(res, 200, { ok: true });
+    }
     await index.ensureFresh();
     const counts = {};
     for (const s of index.sessions()) counts[s.pc] = (counts[s.pc] || 0) + 1;
@@ -859,7 +863,7 @@ async function handle(req, res) {
     try {
       return json(res, 200, index.search({
         query: url.searchParams.get('q') || '', regex: url.searchParams.get('regex') === '1',
-        project: url.searchParams.get('project') || undefined, sessionId: url.searchParams.get('session') || undefined,
+        project: url.searchParams.get('project') || undefined, pc: url.searchParams.get('pc') || undefined, sessionId: url.searchParams.get('session') || undefined,
         limit: 200,
       }));
     } catch (e) { return json(res, 400, { error: e.message }); }
@@ -873,7 +877,7 @@ async function handle(req, res) {
     const target = sub ? s.subagents?.find((a) => a.agentId === sub) : s;
     if (!target) return json(res, 404, { error: 'subagent not found' });
     return json(res, 200, {
-      session_id: s.id, title: sidebarCtx.titleOf(s), project: s.project, cwd: s.cwd, created: s.created, updated: s.updated,
+      session_id: s.id, title: sidebarCtx.titleOf(s), project: s.project, cwd: s.cwd, pc: s.pc || null, created: s.created, updated: s.updated,
       model: s.model, cost_usd: s.costUSD, archived: s.archived, desktop_id: s.desktop?.desktopId, git_branch: s.gitBranch,
       // ChatLens's own choice for this chat; model and effort start from the desktop app's, permissions never do.
       settings: { model: chatPrefs[s.id]?.model || s.desktop?.model || s.model || null, effort: chatPrefs[s.id]?.effort || s.desktop?.effort || null, perm: chatPrefs[s.id]?.perm || 'bypassPermissions', fast: chatPrefs[s.id]?.fast === true },

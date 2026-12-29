@@ -132,6 +132,7 @@ async function showProjects(hash) {
   let p = projById(id);
   if (!p) { try { const got = await projApi(id); p = projById(id); if (!p) state.projects.push(p = got); } catch (e) { projEnter(null); $('#transcript').innerHTML = `<div class="pj"><a class="pjBack" href="#/projects"><svg><use href="#i-back"/></svg>Projects</a><p>${esc(e.message)}</p></div>`; return; } }
   if (location.hash !== hash) return; // moved on while it loaded
+  setPc(p.pc); // a link to a project on another PC
   projEnter(p);
   drawProject(p);
   projLoadStatus(p);
@@ -140,11 +141,14 @@ async function showProjects(hash) {
 function drawProjCards(ask) {
   const box = $('#pjCards');
   if (!box || !state.projPage || state.projPage.id) return;
-  if (!state.projects.length) {
-    box.innerHTML = '<div class="pjNone"><b>No projects yet</b><p>Add a folder you already work in, or clone a repository. ChatLens then shows its chats together, tells you when there is new work to pull, and helps you hand it to someone else.</p><button type="button" class="primary" data-pj="add">Add a project</button></div>';
+  // Those on the picked PC, and any whose PC was removed (so they can still be deleted).
+  const mine = state.projects.filter((p) => onPc(p) || !state.pcs?.some((x) => x.id === p.pc));
+  if (!mine.length) {
+    box._html = null;
+    box.innerHTML = `<div class="pjNone"><b>No projects ${curPc() ? `on ${esc(curPcName())} ` : ''}yet</b>` + '<p>Add a folder you already work in, or clone a repository. ChatLens then shows its chats together, tells you when there is new work to pull, and helps you hand it to someone else.</p><button type="button" class="primary" data-pj="add">Add a project</button></div>';
     return;
   }
-  const html = [...state.projects].sort((a, b) => (b.last || b.created).localeCompare(a.last || a.created)).map((p) => {
+  const html = mine.sort((a, b) => (b.last || b.created).localeCompare(a.last || a.created)).map((p) => {
     const st = state.projStatus.get(p.id), { open } = projChats(p);
     const n = (s) => open.filter((x) => sbRowOf(x.c).state === s).length, run = n('running'), wait = n('awaiting');
     const where = st?.ok && st.repo ? [st.remote ? projHost(st.remote) : null, st.branch].filter(Boolean).join(' · ') : '';
@@ -155,7 +159,7 @@ function drawProjCards(ask) {
   }).join('');
   if (box._html !== html) { box.innerHTML = html; box._html = html; }
   // Each card asks its PC once per visit (and again after a minute); a few at a time.
-  const due = state.projects.filter((p) => ask || !state.projStatus.has(p.id) || Date.now() - (state.projStatus.get(p.id)._at || 0) > 60e3);
+  const due = mine.filter((p) => ask || !state.projStatus.has(p.id) || Date.now() - (state.projStatus.get(p.id)._at || 0) > 60e3);
   if (!due.length || box._asking) return;
   box._asking = true;
   Promise.all(Array.from({ length: 4 }, async () => {
@@ -410,7 +414,7 @@ async function projTurnDone(sid) {
 // ---------------- adding a project ----------------
 async function addProject(prefill = {}) {
   const pcs = state.pcs?.length ? state.pcs : [{ id: 'local', name: state.pcName || 'this PC' }];
-  let pc = prefill.pc || pcs[0].id, mode = prefill.folder ? 'path' : 'known';
+  let pc = prefill.pc || curPc() || pcs[0].id, mode = prefill.folder ? 'path' : 'known';
   const d = pjDialog('Add a project', `${pcs.length > 1 ? `<label class="pjField"><span>PC</span><select id="pjPc">${pcs.map((x) => `<option value="${esc(x.id)}" ${x.id === pc ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
     <div class="seg pjSeg" role="group" aria-label="Where the project comes from"><button type="button" data-mode="known">From your chats</button><button type="button" data-mode="path">Type a folder</button><button type="button" data-mode="clone">Clone a repo</button></div><div id="pjAdd"></div><p class="pjWarn hidden" id="pjErr"></p>`, 'wide');
   const box = d.body.querySelector('#pjAdd'), err = d.body.querySelector('#pjErr');

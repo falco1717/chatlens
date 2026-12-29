@@ -10,7 +10,8 @@ when it's done. It looks and works like the Code tab of the Claude desktop app.
 
 - **Every chat in one list.** All Claude Code sessions on the PC (terminal and desktop app), in a sidebar like the
   desktop app's: by folder, pinned chats, your sections, status under each name (working, waiting for you,
-  unread). Several PCs can be attached; each chat is labelled with its PC and the list can be filtered by PC.
+  unread). Several PCs can be attached: a picker at the top of the sidebar switches between
+  them, and the list, search, new chats and Projects follow the PC you picked.
 - **Full transcripts.** Messages, tool calls with their output, subagent runs, compaction summaries, thinking.
   Normal, Focus, Thinking and Verbose views, chapters, and full-text or regex search across every chat.
 - **Continue any chat from anywhere.** Your reply runs on the PC that owns the chat, in the same session, folder

@@ -63,9 +63,70 @@ const plural = (n, one, many = one + 's') => `${Number(n || 0).toLocaleString()}
 // The home page's totals, redrawn whenever the chat list changes (a PC's first chats arrive later).
 function renderStats() {
   if (!state.chatsLoaded) return;
-  const total = state.chats.reduce((a, c) => a + (c.messages || 0), 0);
-  $('#stats').textContent = `${plural(state.chats.length, 'chat')} · ${plural(total, 'message')} indexed`;
+  const mine = state.chats.filter(onPc), total = mine.reduce((a, c) => a + (c.messages || 0), 0);
+  $('#stats').textContent = `${plural(mine.length, 'chat')} · ${plural(total, 'message')} indexed${curPc() ? ` on ${curPcName()}` : ''}`;
 }
+
+// ---------------- the PC you're working with ----------------
+// With several PCs attached, everything here is about one of them at a time: the chat list, search,
+// the folders for a new chat, and Projects. The picker at the top of the sidebar changes it, and it is
+// remembered in this browser. With one PC there is no picker and nothing is filtered.
+function curPc() {
+  if (!(state.pcs?.length > 1)) return '';
+  const saved = ls.get('pcPick', '');
+  if (state.pcs.some((p) => p.id === saved)) return saved;
+  // Nothing picked yet (or that PC was removed): the one with the latest chat, and stay on it.
+  if (!state.chatsLoaded) return state.pcs[0].id;
+  const latest = state.chats.filter((c) => !c.hidden && state.pcs.some((p) => p.id === c.pc)).sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
+  const id = latest?.pc || state.pcs[0].id;
+  ls.set('pcPick', id);
+  return id;
+}
+const curPcName = () => state.pcs?.find((p) => p.id === curPc())?.name || '';
+const onPc = (c) => { const id = curPc(); return !id || c.pc === id; };
+const pcOnline = (p) => p.kind === 'local' || (!!p.lastSync && Date.now() - new Date(p.lastSync) < 180e3);
+// What waits on a PC: chats that need an answer, and unread replies.
+function pcWaiting(id) {
+  const rows = state.chats.filter((c) => c.pc === id && !c.archived && !c.hidden && !c.prior_of).map((c) => sbRowOf(c).state);
+  return { need: rows.filter((s) => s === 'awaiting').length, unread: rows.filter((s) => s === 'unread').length };
+}
+function drawPcPick() {
+  const id = curPc();
+  $('#pcPickRow').classList.toggle('hidden', !id);
+  if (!id) return;
+  const p = state.pcs.find((x) => x.id === id), on = pcOnline(p);
+  // Chats on the other PCs aren't in the list, so say here when one of them wants you.
+  const other = state.pcs.filter((x) => x.id !== id).map((x) => pcWaiting(x.id));
+  const need = other.reduce((a, w) => a + w.need, 0), unread = other.reduce((a, w) => a + w.unread, 0);
+  const b = $('#pcPick');
+  b.querySelector('.pcPickName').textContent = p.name;
+  b.querySelector('.pcOff').classList.toggle('hidden', on);
+  b.querySelector('.pcElse').innerHTML = need ? '<i class="sbDot need"></i>' : unread ? '<i class="sbDot unread"></i>' : '';
+  b.title = `Showing ${p.name}${on ? '' : ' (offline)'}${need ? ` · ${plural(need, 'chat')} waiting for you on another PC` : unread ? ` · ${plural(unread, 'unread chat')} on another PC` : ''}`;
+  b.setAttribute('aria-label', `PC: ${b.title}`);
+}
+function setPc(id) {
+  if (!id || id === curPc() || !state.pcs?.some((p) => p.id === id)) return;
+  ls.set('pcPick', id);
+  $('#project').value = ''; // folders belong to a PC
+  loadProjects().catch(() => {});
+  renderList(); $('#chatList').scrollTop = 0;
+  renderStats(); drawSync();
+  if (state.searchResults) runSearch(state.searchResults.q, state.searchResults.regex);
+}
+$('#pcPick').addEventListener('click', () => {
+  const b = $('#pcPick'), r = b.getBoundingClientRect();
+  b.setAttribute('aria-expanded', 'true');
+  sbOpenMenu(state.pcs.map((p) => {
+    const w = pcWaiting(p.id);
+    const note = [!pcOnline(p) && 'offline', w.need && `${w.need} waiting`, w.unread && `${w.unread} unread`].filter(Boolean).join(' · ');
+    return { label: p.name, note, checked: p.id === curPc(), act: () => {
+      setPc(p.id);
+      // These two pages are about the PC as well.
+      if (location.hash === '#/new') showNewChat(); else if (location.hash === '#/projects') drawProjCards(true);
+    } };
+  }), { x: r.left, y: r.bottom + 4 }, { label: 'PC', onClose: () => b.setAttribute('aria-expanded', 'false') });
+});
 
 // ---------------- sidebar ----------------
 async function loadChats() {
@@ -79,7 +140,7 @@ async function loadChats() {
   const list = $('#chatList'), top = list.scrollTop;
   renderList();
   list.scrollTop = top;
-  renderStats();
+  renderStats(); drawSync();
   if (state.chat) { updateLivePill(); scheduleTail(); sbNoteViewed(); renderHeaderExtras(); }
   if (typeof projTick === 'function') projTick();
 }
@@ -116,18 +177,17 @@ function desktopListHTML(items, activeId, searching = false) {
   const mine = (state.sections || []).map((s) => s.name);
   const secRank = (g, c) => (c.group_order != null && c.section === undefined ? c.group_order : sessOrder - 1 + (mine.indexOf(g) + 1) / (mine.length + 2));
   for (const c of tops.sort(sbCompare(v))) {
-    const multi = state.pcs?.length > 1 && c.pc_name;
     let g, r;
     if (c.pinned) { g = 'Pinned'; r = -1e9; }
     else if (c.group) { g = c.group; r = secRank(g, c); }
     else if (v.group === 'date') { const b = sbDateBucket(lastAt(c)); g = b.label; r = sessOrder + b.ord / 1e7; }
     else if (v.group === 'none') { g = ''; r = sessOrder; }
-    else { g = multi ? `${folderLabel(c)} · ${c.pc_name}` : folderLabel(c); r = sessOrder; }
+    else { g = folderLabel(c); r = sessOrder; }
     if (!groups.has(g)) { groups.set(g, []); rank.set(g, r); }
     groups.get(g).push(c);
   }
   // A section made here with nothing in it yet still shows (unless Show → Empty groups is off).
-  if (v.emptyGroups) for (const name of mine) if (!groups.has(name) && !items.some((c) => c.group === name)) { groups.set(name, []); rank.set(name, secRank(name, {})); }
+  if (v.emptyGroups) for (const name of mine) if (!groups.has(name) && !items.some((c) => c.group === name) && !state.chats.some((c) => c.group === name && !onPc(c))) { groups.set(name, []); rank.set(name, secRank(name, {})); }
   const ordered = [...groups.keys()].map((g, i) => [g, i]).sort((x, y) => (rank.get(x[0]) - rank.get(y[0])) || (x[1] - y[1])).map(([g]) => g);
   state.openKids ||= new Set();
   let n = 0;
@@ -188,6 +248,7 @@ function renderList() {
   const project = $('#project').value;
   const showArchived = $('#showArchived').checked, showForks = $('#showForks').checked;
   const activeId = state.chat?.session_id;
+  drawPcPick();
 
   if (state.searchResults) {
     const r = state.searchResults;
@@ -204,13 +265,12 @@ function renderList() {
   }
   $('#searchBanner').classList.add('hidden');
   // Copies (forks) of other chats are hidden unless "forks" is ticked.
-  const pcF = $('#pcFilter').value;
   // Chats deleted in ChatLens stay out unless every transcript is shown.
-  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !c.hidden) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && (!pcF || c.pc === pcF));
+  let items = state.chats.filter((c) => (showArchived || !c.archived) && (showForks || !c.hidden) && (showForks || !(c.chatlens_fork || c.fork_of) || c.started_here) && (!project || c.project === project) && onPc(c));
   if (q) items = items.filter((c) => (c.title + ' ' + c.first_prompt + ' ' + c.session_id).toLowerCase().includes(q));
   const row = (c) => `<div class="item ${c.session_id === activeId ? 'active' : ''}" data-id="${c.session_id}" title="${esc(c.first_prompt)}">
       <div class="t"><span class="tt">${esc(c.title)}</span>${sbStatusHTML(c)}${sbTailHTML(c)}${sbMoreBtn(c)}</div>
-      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${plural(c.messages, 'msg')}</span>${(state.pcs?.length > 1 && c.pc_name) ? `<span class="pcBadge">${esc(c.pc_name)}</span>` : ''}${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
+      <div class="s"><span>${c.live ? liveLabel(c.live) : fmtShort(c.updated)}</span><span>${plural(c.messages, 'msg')}</span>${c.archived ? '<span class="badge">archived</span>' : ''}${c.hidden ? '<span class="badge">deleted in ChatLens</span>' : ''}${c.chatlens_fork || c.fork_of ? '<span class="badge">copy</span>' : ''}${c.subagents ? `<span class="badge">${c.subagents} agents</span>` : ''}</div>
     </div>`;
   // Default: the same chats as the desktop app's sidebar, by folder, newest message first.
   if (!showForks) {
@@ -224,7 +284,7 @@ function renderList() {
   let html = '', last = '';
   // Sessions running on the PC right now go first, busy ones on top.
   const live = q || project ? [] : items.filter((c) => c.live).sort((a, b) => (b.live.status === 'busy') - (a.live.status === 'busy') || (b.updated || '').localeCompare(a.updated || ''));
-  if (live.length) html += `<div class="group live">Live on ${esc(PC())}</div>` + live.map(row).join('');
+  if (live.length) html += `<div class="group live">Live on ${esc(curPcName() || PC())}</div>` + live.map(row).join('');
   for (const c of items) {
     if (live.includes(c)) continue;
     const g = groupLabel(c.updated);
@@ -263,24 +323,29 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('keyup', (e) => { if (e.key === 'Control' || e.key === 'Alt') showKeys(false); });
 window.addEventListener('blur', () => showKeys(false));
+async function runSearch(q, regex) {
+  const pc = curPc();
+  try {
+    const r = await api(`/api/search?q=${encodeURIComponent(q)}&regex=${regex ? 1 : 0}&project=${encodeURIComponent($('#project').value)}&pc=${encodeURIComponent(pc)}`);
+    if (pc !== curPc()) return; // another PC was picked meanwhile; its own search is on the way
+    state.searchResults = { ...r, q, regex };
+  } catch (err) { alert(err.message); }
+  renderList();
+}
 $('#q').addEventListener('keydown', async (e) => {
   if (e.key === 'Enter') {
     const q = $('#q').value.trim();
     if (!q) { state.searchResults = null; return renderList(); }
-    const regex = $('#regex').checked;
-    try {
-      const r = await api(`/api/search?q=${encodeURIComponent(q)}&regex=${regex ? 1 : 0}&project=${encodeURIComponent($('#project').value)}`);
-      state.searchResults = { ...r, q, regex };
-    } catch (err) { alert(err.message); }
-    renderList();
+    await runSearch(q, $('#regex').checked);
   } else if (e.key === 'Escape') { $('#q').value = ''; state.searchResults = null; renderList(); }
 });
-['#project', '#pcFilter', '#showArchived', '#showForks'].forEach((s) => $(s).addEventListener('change', renderList));
+['#project', '#showArchived', '#showForks'].forEach((s) => $(s).addEventListener('change', renderList));
 // "archived" and "all transcripts" (CLI-only chats too) stay ticked across reloads.
 for (const id of ['showArchived', 'showForks']) { $('#' + id).checked = !!ls.get(id, false); $('#' + id).addEventListener('change', () => ls.set(id, $('#' + id).checked)); }
 
 async function loadProjects() {
-  const ps = await api('/api/transcript-folders');
+  const pc = curPc(), ps = await api('/api/transcript-folders?pc=' + encodeURIComponent(pc));
+  if (pc !== curPc()) return;
   $('#project').innerHTML = '<option value="">All projects</option>' + ps.map((p) => `<option value="${esc(p.project)}">${esc(p.cwd || p.project)} (${p.count})</option>`).join('');
 }
 
@@ -299,6 +364,9 @@ async function openChat(id, sub, index) {
       c._key = key;
       state.chat = c;
     } catch (e) { $('#transcript').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+    // A chat on another PC (from a link or a notification) brings its PC along. Reloading the page doesn't.
+    if (!(state.opened ||= 0) && performance.getEntriesByType('navigation')[0]?.type === 'reload') state.opened = 1;
+    else { state.opened++; setPc(state.byId?.get(id)?.pc || state.chat.pc); }
     renderHeader();
     $('#transcript').innerHTML = '';
     // Open on the latest messages; a linked message opens around that message.
@@ -2237,6 +2305,19 @@ function noteCatalog(s) {
   if (typeof syncComposerControls === 'function') syncComposerControls();
   if (typeof drawFast === 'function' && $('#replyModel').options.length) drawFast();
 }
+// Under the ChatLens name: how many chats, and how fresh they are (of the picked PC, with several).
+function drawSync() {
+  const s = state.status, el = $('#indexStatus');
+  if (!s) return;
+  const p = state.pcs?.find((x) => x.id === curPc());
+  const sync = p ? (p.lastSync ? { at: p.lastSync, from: p.name } : null) : s.sync;
+  el.textContent = plural(p && state.chatsLoaded ? state.chats.filter(onPc).length : s.chats, 'chat');
+  if (!s.hosted) return;
+  const ago = sync ? Math.max(0, Math.round((Date.now() - new Date(sync.at)) / 1000)) : null;
+  el.textContent += ago == null ? ' · never synced' : ` · synced ${ago < 90 ? ago + 's' : Math.round(ago / 60) + 'm'} ago`;
+  el.title = sync ? `Last sync from ${sync.from} at ${new Date(sync.at).toLocaleString()}` : 'The sync agent on your PC has not connected yet';
+  el.style.color = ago == null || ago > 180 ? 'var(--err)' : '';
+}
 async function pollStatus() {
   try {
     const s = await api('/api/status');
@@ -2245,10 +2326,9 @@ async function pollStatus() {
     state.hosted = !!s.hosted;
     state.auth = s.auth || null;
     if (s.pcs) {
+      const ids = (l) => (l || []).map((x) => x.id).join(), changed = ids(state.pcs) !== ids(s.pcs), was = !!state.pcs;
       state.pcs = s.pcs;
-      const sel = $('#pcFilter'), cur = sel.value;
-      sel.innerHTML = '<option value="">All PCs</option>' + s.pcs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
-      sel.value = cur; sel.classList.toggle('hidden', s.pcs.length < 2);
+      if (changed && was && state.chatsLoaded) { loadProjects().catch(() => {}); renderList(); renderStats(); } // a PC was added or removed
     }
     noteCatalog(s);
     if (!$('#model').options.length) {
@@ -2266,15 +2346,9 @@ async function pollStatus() {
       setTimeout(pollStatus, 700);
       return false;
     }
-    $('#indexStatus').textContent = plural(s.chats, 'chat');
-    if (s.hosted) {
-      const ago = s.sync ? Math.round((Date.now() - new Date(s.sync.at)) / 1000) : null;
-      const stale = ago == null || ago > 180;
-      $('#indexStatus').textContent += ago == null ? ' · never synced' : ` · synced ${ago < 90 ? ago + 's' : Math.round(ago / 60) + 'm'} ago`;
-      $('#indexStatus').title = s.sync ? `Last sync from ${s.sync.from} at ${new Date(s.sync.at).toLocaleString()}` : 'The sync agent on your PC has not connected yet';
-      $('#indexStatus').style.color = stale ? 'var(--err)' : '';
-      setTimeout(pollStatus, 15000);
-    }
+    state.status = s;
+    drawSync();
+    if (s.hosted) setTimeout(pollStatus, 15000);
     return true;
   } catch (e) { $('#indexStatus').textContent = 'offline'; setTimeout(pollStatus, 3000); return false; }
 }
@@ -2406,6 +2480,7 @@ $('#pcList').addEventListener('click', async (e) => {
   if (!confirm(`Remove ${b.dataset.name} from ChatLens?\n\nIts synced chats are deleted from this server and its access key stops working. To uninstall the agent on that PC, delete the "ChatLens Agent" Startup shortcut and %LOCALAPPDATA%\ChatLens\agent.`)) return;
   await api(`/api/pcs/${b.dataset.removePc}`, { method: 'DELETE' });
   loadPcs(); loadChats().catch(() => {});
+  if (state.pcs) { state.pcs = state.pcs.filter((p) => p.id !== b.dataset.removePc); loadProjects().catch(() => {}); }
 });
 $('#pcAdd').onclick = async () => {
   const r = await api('/api/pcs/pair', { method: 'POST' });
@@ -3166,7 +3241,7 @@ function drawEnvChips() {
   e.innerHTML = `<svg><use href="#i-cz-${env ? 'cube' : 'folder'}"/></svg><span>${esc(name)}</span>`;
   e.title = full || '';
   const multi = state.pcs?.length > 1;
-  const where = state.newChat ? (state.newChat.project?.pc_name || (state.hosted && state.pcs?.length === 1 ? state.pcs[0].name : state.pcName) || 'your PC') : PC();
+  const where = state.newChat ? (state.newChat.project?.pc_name || curPcName() || (state.hosted && state.pcs?.length === 1 ? state.pcs[0].name : state.pcName) || 'your PC') : PC();
   const pc = $('#replyPc');
   pc.innerHTML = `<svg><use href="#i-cz-laptop"/></svg><span>${esc(state.hosted || multi ? where : 'Local')}</span>`;
   pc.title = state.hosted || multi ? 'The PC this chat runs on' : `Runs on ${where}`;
@@ -3326,7 +3401,7 @@ function renderDetails() {
   if (!box || state.sideTab !== 'details') return;
   const c = state.chat;
   if (state.newChat || c?._new) {
-    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.newChat?.project?.pc_name || state.pcName || 'your PC')} in ${state.newChat?.project ? 'this project’s folder' : 'the folder you pick'}, with the model and permission mode picked under the message box. Its environment, tasks and files show here once it starts.</p></div>`;
+    box.innerHTML = `<div class="dEmpty"><b>New chat</b><p>Claude starts a new Claude Code session on ${esc(state.newChat?.project?.pc_name || curPcName() || state.pcName || 'your PC')} in ${state.newChat?.project ? 'this project’s folder' : 'the folder you pick'}, with the model and permission mode picked under the message box. Its environment, tasks and files show here once it starts.</p></div>`;
     return;
   }
   if (!c) { box.innerHTML = '<div class="dEmpty">Open a chat to see its environment, connectors, outputs and changes.</div>'; return; }
@@ -3476,9 +3551,9 @@ function chatFolders() {
   const seen = new Map();
   for (const c of [...state.chats].sort((a, b) => lastAt(b).localeCompare(lastAt(a)))) {
     const f = c.folder || c.cwd;
-    if (!f || /scratch-workspaces|[\\/]\.claude[\\/]/i.test(f)) continue;
+    if (!f || !onPc(c) || /scratch-workspaces|[\\/]\.claude[\\/]/i.test(f)) continue;
     const k = (c.pc || '') + '|' + f.toLowerCase();
-    if (!seen.has(k)) seen.set(k, { path: f, pc: c.pc || '', pc_name: c.pc_name });
+    if (!seen.has(k)) seen.set(k, { path: f, pc: c.pc || '' });
   }
   return [...seen.values()].slice(0, 40);
 }
@@ -3494,11 +3569,10 @@ function showNewChat() {
   closeAllPanes(true);
   const folders = chatFolders();
   const last = ls.get('newChatFolder', '');
-  const multi = state.pcs?.length > 1;
   $('#transcript').innerHTML = `<div class="newChat">
       <h1>New chat</h1>
-      <p class="muted">Starts a new Claude Code session on ${esc(multi ? 'the PC' : (state.pcName || 'your PC'))} in this folder.</p>
-      <label class="ncRow"><span>Folder</span><select id="ncFolder">${folders.map((f) => { const v = JSON.stringify([f.pc, f.path]); return `<option value="${esc(v)}" ${v === last ? 'selected' : ''}>${esc(baseName(f.path))}  —  ${esc(f.path)}${multi && f.pc_name ? ` (${esc(f.pc_name)})` : ''}</option>`; }).join('')}<option value="other">Other folder…</option></select></label>
+      <p class="muted">Starts a new Claude Code session on ${esc(curPcName() || state.pcName || 'your PC')} in this folder.</p>
+      <label class="ncRow"><span>Folder</span><select id="ncFolder">${folders.map((f) => { const v = JSON.stringify([f.pc, f.path]); return `<option value="${esc(v)}" ${v === last ? 'selected' : ''}>${esc(baseName(f.path))}  —  ${esc(f.path)}</option>`; }).join('')}<option value="other">Other folder…</option></select></label>
       <input id="ncOther" class="${folders.length ? 'hidden' : ''}" placeholder="Full path of the folder on the PC" spellcheck="false" autocapitalize="off">
     </div>`;
   if (!folders.length) $('#ncFolder').value = 'other';
@@ -3531,7 +3605,7 @@ async function startNewChat(text) {
   const sel = $('#ncFolder'), proj = state.newChat.project; // a project's page starts chats in its own folder
   let pc = '', cwd = '';
   if (proj) [pc, cwd] = [proj.pc, proj.folder];
-  else if (sel.value === 'other') cwd = $('#ncOther').value.trim(); else [pc, cwd] = JSON.parse(sel.value);
+  else if (sel.value === 'other') [pc, cwd] = [curPc(), $('#ncOther').value.trim()]; else [pc, cwd] = JSON.parse(sel.value);
   if (!cwd) return replyNotice('Type the full path of a folder on the PC.');
   let conv;
   try { conv = await api('/api/new-chat', { method: 'POST', body: JSON.stringify({ cwd, pc: pc || null }) }); } catch (err) { return replyNotice(esc(err.message)); }
@@ -3594,7 +3668,7 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('[data-refresh-desktop]')) return;
   refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : 'default');
 });
-$('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (state.pcs?.[0]?.id || 'default'));
+$('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (curPc() || state.pcs?.[0]?.id || 'default'));
 $('#autoRefreshDesktop').checked = ls.get('autoRefreshDesktop', false);
 $('#addToDesktop').checked = ls.get('addToDesktop', true);
 $('#addToDesktop').addEventListener('change', () => ls.set('addToDesktop', $('#addToDesktop').checked));
@@ -4386,7 +4460,7 @@ function mentionSource() {
     if (pr) return `cwd=${encodeURIComponent(pr.folder)}&pc=${encodeURIComponent(pr.pc)}`;
     const sel = $('#ncFolder');
     if (!sel) return null;
-    if (sel.value === 'other') { const cwd = $('#ncOther').value.trim(); return cwd ? `cwd=${encodeURIComponent(cwd)}` : null; }
+    if (sel.value === 'other') { const cwd = $('#ncOther').value.trim(); return cwd ? `cwd=${encodeURIComponent(cwd)}&pc=${encodeURIComponent(curPc())}` : null; }
     try { const [pc, cwd] = JSON.parse(sel.value); return `cwd=${encodeURIComponent(cwd)}&pc=${encodeURIComponent(pc || '')}`; } catch { return null; }
   }
   const c = state.chat;
@@ -5081,19 +5155,19 @@ function sbSections() {
 }
 function sbEmptyHTML(kind) {
   if (kind === 'loading') return '<div class="sbEmpty">Still loading your sessions…</div>';
-  if (kind === 'filtered') return `<div class="sbEmpty"><p>${$('#q').value.trim() ? `Nothing matches “${esc($('#q').value.trim())}”` : 'No sessions match the current filters'}</p>${$('#q').value.trim() ? '<p class="muted small">Press Enter to search inside messages.</p>' : ''}<button type="button" data-sb-showall>Show all sessions</button></div>`;
+  if (kind === 'filtered') return `<div class="sbEmpty"><p>${$('#q').value.trim() ? `Nothing matches “${esc($('#q').value.trim())}”${curPc() ? ` on ${esc(curPcName())}` : ''}` : 'No sessions match the current filters'}</p>${$('#q').value.trim() ? '<p class="muted small">Press Enter to search inside messages.</p>' : ''}<button type="button" data-sb-showall>Show all sessions</button></div>`;
   if (kind === 'archived') return '<div class="sbEmpty"><p>No active sessions</p><button type="button" data-sb-viewarchived>View archived</button></div>';
-  return '<div class="sbEmpty">Sessions you start will show up here</div>';
+  return `<div class="sbEmpty">Sessions you start${curPc() ? ` on ${esc(curPcName())}` : ''} will show up here</div>`;
 }
 // Which empty text fits when the list has nothing to show.
 function sbEmptyKind() {
   if (!state.chatsLoaded) return 'loading';
-  if ($('#q').value.trim() || $('#project').value || $('#pcFilter').value) return 'filtered';
-  if (!$('#showArchived').checked && state.chats.some((c) => c.archived && !c.hidden)) return 'archived';
+  if ($('#q').value.trim() || $('#project').value) return 'filtered';
+  if (!$('#showArchived').checked && state.chats.some((c) => c.archived && !c.hidden && onPc(c))) return 'archived';
   return 'none';
 }
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-sb-showall]')) { $('#q').value = ''; $('#project').value = ''; $('#pcFilter').value = ''; state.searchResults = null; renderList(); }
+  if (e.target.closest('[data-sb-showall]')) { $('#q').value = ''; $('#project').value = ''; state.searchResults = null; renderList(); }
   if (e.target.closest('[data-sb-viewarchived]')) { $('#showArchived').checked = true; renderList(); }
 });
 
@@ -5165,8 +5239,8 @@ function sbOpenInDesktop(c) {
 // + on a section heading: New chat, in the folder of that section's latest chat.
 function sbNewInGroup(g) {
   const v = sbView();
-  const fits = (c) => (g === 'Pinned' ? c.pinned : c.group ? c.group === g : v.group === 'folder' && (folderLabel(c) === g || `${folderLabel(c)} · ${c.pc_name}` === g));
-  const c = state.chats.filter((x) => !x.hidden && (x.folder || x.cwd) && fits(x)).sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
+  const fits = (c) => (g === 'Pinned' ? c.pinned : c.group ? c.group === g : v.group === 'folder' && folderLabel(c) === g);
+  const c = state.chats.filter((x) => !x.hidden && onPc(x) && (x.folder || x.cwd) && fits(x)).sort((a, b) => lastAt(b).localeCompare(lastAt(a)))[0];
   if (c) ls.set('newChatFolder', JSON.stringify([c.pc || '', c.folder || c.cwd]));
   if (location.hash === '#/new') showNewChat(); else location.hash = '#/new';
 }
@@ -5236,7 +5310,7 @@ async function startForkSession(text) {
 // ---- nest under another chat (ChatLens's own; the desktop app keeps its own nesting) ----
 function sbNestTargets(c) {
   const folder = (x) => (x.folder || x.cwd || '').toLowerCase();
-  const list = state.chats.filter((x) => x.session_id !== c.session_id && !x.archived && !x.hidden && !x.nest_parent && (x.desktop_id || x.started_here || x.pinned))
+  const list = state.chats.filter((x) => x.session_id !== c.session_id && x.pc === c.pc && !x.archived && !x.hidden && !x.nest_parent && (x.desktop_id || x.started_here || x.pinned))
     .sort((a, b) => ((folder(b) === folder(c)) - (folder(a) === folder(c))) || lastAt(b).localeCompare(lastAt(a))).slice(0, 12);
   if (!list.length) return [{ label: 'No sessions to nest under', disabled: true }];
   const own = c.nest_parent || c.nest_detached;
@@ -5393,7 +5467,7 @@ function sbOpenMenu(items, at, { label = 'Menu', onClose } = {}) {
       + its.map((x, k) => (x === '-' ? '<div class="ctxSep" role="separator"></div>'
         : `<button type="button" class="ctxItem ${x.danger ? 'danger' : ''}" role="${x.checked != null ? 'menuitemcheckbox' : 'menuitem'}" ${x.checked != null ? `aria-checked="${!!x.checked}"` : ''} data-k="${k}" ${x.disabled ? 'aria-disabled="true"' : ''} ${x.disabled && x.reason ? `title="${esc(x.reason)}"` : ''}>`
           + `<span class="ck">${x.checked ? '<svg><use href="#i-check"/></svg>' : ''}</span><span class="l">${esc(x.label)}</span>`
-          + (x.sub ? '<svg class="sub"><use href="#i-right"/></svg>' : x.key ? `<kbd>${esc(x.keyLabel || x.key.toUpperCase())}</kbd>` : '') + '</button>')).join('');
+          + (x.sub ? '<svg class="sub"><use href="#i-right"/></svg>' : x.key ? `<kbd>${esc(x.keyLabel || x.key.toUpperCase())}</kbd>` : x.note ? `<span class="nt">${esc(x.note)}</span>` : '') + '</button>')).join('');
     root.appendChild(el);
     const panel = { el, its, level };
     panels[level] = panel;
