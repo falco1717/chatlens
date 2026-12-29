@@ -1600,7 +1600,7 @@ function updateReplyState() {
   const behind = state.replyMode === 'continue' && live?.desktop_behind;
   if (behind) want = behind.work && !ownTurn ? 'behind-work' : blocked ? 'behind-blocked' : behind.busy || ownTurn ? 'behind-busy' : 'behind';
   else if (blocked) want = 'busy';
-  else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = $('#asMe').checked ? 'idle-me' : 'idle';
+  else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = !$('#asMe').checked ? 'idle' : live.desktop_work && live.status !== 'busy' ? 'idle-me-work:' + live.desktop_work.join('|') : 'idle-me'; // (redrawn when the work changes)
   else if (state.replyMode === 'continue' && c?.fork_of) want = 'copy';
   if (want !== shown) {
     if (want && want !== 'busy' && dismissed().has('notice-' + want)) $('#replyNotice').classList.add('hidden');
@@ -1615,6 +1615,8 @@ function updateReplyState() {
       replyNotice(`<b>The desktop app’s copy of this chat is out of date.</b> It stopped at ${esc(at + day)} and doesn’t show what came after. ${want === 'behind'
         ? 'Don’t type in it there: Claude would answer without the newer messages. Continue here, or <button type="button" class="linkish" data-refresh-desktop>refresh the desktop app</button> (restarts it once its own chats are idle).'
         : `Claude is still working here, so leave that window alone until it finishes.${blocked ? ' This box unlocks by itself then.' : ''}`}`, true);
+    } else if (want.startsWith('idle-me-work')) {
+      replyNotice(`<b>Claude left background work running in this chat in the desktop app</b>${workNames(live.desktop_work)}. "Send as me" would stop that work, so ChatLens asks before sending.`, true);
     } else if (want === 'idle-me') {
       replyNotice(live.status === 'busy'
         ? `<b>Claude is busy in this chat in the desktop app.</b> "Send as me" can only go in once it finishes. Turn it off to relay your message into that window now; it waits its turn there, but a relayed message can't approve anything.`
@@ -1629,6 +1631,7 @@ function updateReplyState() {
   $('#asMeWrap').classList.toggle('hidden', !(state.replyMode === 'continue' && live?.desktop && !behind)); // a copy that is behind gets no message
 }
 setReplyMode(state.replyMode);
+const workNames = (w) => { const n = (w || []).filter((x) => x !== 'Background work'); return n.length ? ` (${esc(n.slice(0, 2).join(', ').slice(0, 120))}${n.length > 2 ? `, ${n.length - 2} more` : ''})` : ''; };
 // key: a closed notice of that kind stays closed (remembered); true: closable for now only.
 function replyNotice(html, key) {
   const n = $('#replyNotice');
@@ -1730,11 +1733,13 @@ async function sendInline(conv, sessionId, text, opts = {}) {
     first = await fetch('/api/ask', {
       method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': 'application/json' },
       // Ultracode is a Claude Code setting (the "ultracode" word in a message does nothing in a turn run from here).
-      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, fast: fastOn() || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, rewind_at: rw?.at, restore_files_at: rw?.files ? rw.uuid : undefined, attachments: files.map((f) => f.id) }),
+      body: JSON.stringify({ prompt: text, conversation_id: conv.id, model: $('#replyModel').value, effort: $('#replyEffort').value === 'ultracode' ? 'max' : $('#replyEffort').value, ultracode: $('#replyEffort').value === 'ultracode' || undefined, fast: fastOn() || undefined, permission: $('#replyPerm').value, full_tools: $('#replyPerm').value === 'bypassPermissions', as_me: asMe, refresh_desktop: !!(asMe && ls.get('autoRefreshDesktop', false)), add_to_desktop: ls.get('addToDesktop', true), answering: !!opts.answering, stop_work: opts.stopWork || undefined, rewind_at: rw?.at, restore_files_at: rw?.files ? rw.uuid : undefined, attachments: files.map((f) => f.id) }),
     });
-    if (!first.ok) throw new Error((await first.json().catch(() => ({}))).error || first.statusText);
+    if (!first.ok) { const j = await first.json().catch(() => ({})); throw Object.assign(new Error(j.error || first.statusText), { work: j.desktop_work }); }
   } catch (err) {
-    return unsend(p, files, err.message);
+    unsend(p, files, err.message);
+    if (err.work && state.chat?.session_id === sessionId) askStopWork(sessionId, text, { ...opts, rewind: rw || undefined }, err.work);
+    return;
   }
   follow(conv, reply, first, {
     inline: true,
@@ -1744,6 +1749,16 @@ async function sendInline(conv, sessionId, text, opts = {}) {
   });
 }
 
+// The desktop app's process for this chat still runs background work, which ends if this goes in from here.
+function askStopWork(id, text, opts, work) {
+  const canRelay = !opts.rewind && !opts.asMe && !opts.answering;
+  replyNotice(`<b>Not sent yet: Claude left background work running in this chat in the desktop app</b>${workNames(work)}. Sending this from here would stop it. <button type="button" class="linkish" data-stop-work>Stop the work and send</button>${canRelay
+    ? ' or <button type="button" class="linkish" data-relay-now>relay it to that window</button> (the work goes on, but a relayed message can’t approve anything)' : ''}, or wait until it’s done.`, true);
+  $('#replyNotice').dataset.kind = 'unsent';
+  const send = (o) => continueInline(id, opts.noFiles ? text : $('#reply').value.trim() || text, { ...opts, ...o });
+  $('#replyNotice [data-stop-work]').onclick = () => send({ stopWork: true });
+  if (canRelay) $('#replyNotice [data-relay-now]').onclick = () => send({ relay: true });
+}
 // The message never went in (refused before the turn started): take it back out of the
 // transcript, put what was hidden back, and return the text and files to the box.
 function unsend(p, files, why) {
@@ -3643,9 +3658,10 @@ const pcOf = (sid) => state.byId?.get(sid)?.pc || 'default';
 let refreshTimer = null;
 function showRefresh(st) {
   const box = $('#deskRefresh');
-  const msg = st.state === 'waiting' ? `<b>Refreshing the desktop app…</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-cancel-refresh>Cancel</button>`
+  const anyway = st.work ? ' <button type="button" class="linkish" data-refresh-anyway>Refresh anyway</button> (stops that work)' : '';
+  const msg = st.state === 'waiting' ? `<b>Refreshing the desktop app…</b> ${esc(st.detail || '')}${anyway} <button type="button" class="linkish" data-cancel-refresh>Cancel</button>`
     : st.state === 'done' ? `<b>Desktop app refreshed.</b> ${esc(st.detail || '')}`
-    : st.state === 'failed' ? `<b>Desktop app not refreshed.</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-refresh-desktop>Try again</button>` : '';
+    : st.state === 'failed' ? `<b>Desktop app not refreshed.</b> ${esc(st.detail || '')} <button type="button" class="linkish" data-refresh-desktop>Try again</button>${anyway}` : '';
   if (state.chat?.desktop_id && msg) { box.innerHTML = msg + (st.state === 'waiting' ? '' : '<button type="button" class="noticeX" aria-label="Close" title="Close"><svg><use href="#i-close"/></svg></button>'); box.classList.toggle('closable', st.state !== 'waiting'); box.classList.remove('hidden'); }
   $('#refreshDesktopStatus').textContent = st.state === 'none' ? '' : `${st.state === 'waiting' ? 'Working: ' : st.state === 'done' ? 'Done: ' : 'Failed: '}${st.detail || ''}`;
   if (st.state === 'done') setTimeout(() => { if ($('#deskRefresh').innerHTML.includes('Desktop app refreshed')) $('#deskRefresh').classList.add('hidden'); }, 15000);
@@ -3657,9 +3673,9 @@ async function pollRefresh(pc) {
   showRefresh(st);
   if (st.state === 'waiting') refreshTimer = setTimeout(() => pollRefresh(pc), 2500);
 }
-async function refreshDesktopNow(pc) {
+async function refreshDesktopNow(pc, stopWork) {
   showRefresh({ state: 'waiting', detail: 'Asking the PC…' });
-  try { showRefresh(await api('/api/refresh-desktop', { method: 'POST', body: JSON.stringify({ pc }) })); } catch (e) { showRefresh({ state: 'failed', detail: e.message }); return; }
+  try { showRefresh(await api('/api/refresh-desktop', { method: 'POST', body: JSON.stringify({ pc, stop_work: stopWork || undefined }) })); } catch (e) { showRefresh({ state: 'failed', detail: e.message }); return; }
   pollRefresh(pc);
 }
 function afterAsMe() {
@@ -3676,8 +3692,9 @@ document.addEventListener('click', (e) => {
     api('/api/refresh-desktop', { method: 'POST', body: JSON.stringify({ pc, cancel: true }) }).then(showRefresh).catch(() => {});
     return;
   }
-  if (!e.target.closest('[data-refresh-desktop]')) return;
-  refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : 'default');
+  const anyway = e.target.closest('[data-refresh-anyway]');
+  if (!anyway && !e.target.closest('[data-refresh-desktop]')) return;
+  refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : 'default', !!anyway);
 });
 $('#refreshDesktopNow').onclick = () => refreshDesktopNow(state.chat ? pcOf(state.chat.session_id) : (curPc() || state.pcs?.[0]?.id || 'default'));
 $('#autoRefreshDesktop').checked = ls.get('autoRefreshDesktop', false);

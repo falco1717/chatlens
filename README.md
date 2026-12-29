@@ -140,6 +140,8 @@ always over HTTPS, and never publish port 4477 directly.
 - **A chat opened in the desktop app while ChatLens is replying in it** stops there at that moment. ChatLens says so
   above the reply box, never relays a message into that old copy, and offers the refresh once the reply is done.
   Background work Claude left running keeps running too, unless you go on with the chat in the desktop app.
+- **Background work a desktop chat left running** is not stopped without asking: sending as you, editing or rewinding
+  offers to stop it, relay instead or wait, and refreshing the desktop app waits for it (or **Refresh anyway**).
 - Chats started in ChatLens appear in the desktop app's sidebar only with **Settings → Desktop app → Add chats
   started here to the desktop app**.
 - Desktop-only features such as Share, Open in, multi-select and drag-to-section are not included.

@@ -38,3 +38,14 @@ test('background work here: that process counts, and the desktop copy is to be l
   both(desk('busy', 5), bg, (l) => assert.equal(l.entrypoint, 'claude-desktop'));
   both(desk('idle', 5), { ...bg, bg: [] }, (l) => assert.equal(desktopBehind(l, at(4)), null)); // the work ended
 });
+test('an agent that lists our background work on both entries: it is still ours', () => {
+  const bg = ['toolu_1'];
+  both({ ...desk('idle', 5), bg }, { ...cli('idle', 1), bg }, (l) => { assert.equal(l.entrypoint, 'sdk-cli'); assert.equal(l.desktopWork, undefined); assert.equal(desktopBehind(l, at(4)).work, true); });
+});
+test('background work in the desktop app: named, not mistaken for ours', () => {
+  const d = { ...desk('idle', 5), bg: ['toolu_2'] };
+  assert.deepEqual(liveOf([d], 's').desktopWork, ['toolu_2']);
+  assert.equal(desktopBehind(liveOf([d], 's'), at(4)), null);
+  both(d, cli('busy', 1), (l) => { assert.equal(l.status, 'busy'); assert.deepEqual(l.desktopWork, ['toolu_2']); });
+  assert.equal(liveOf([{ ...desk('idle', 5), bg: [] }], 's').desktopWork, undefined);
+});

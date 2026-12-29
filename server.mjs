@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ChatIndex, renderForModel, deadBranches, editedPrompts, resumable } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, answerOnPc, steerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
+import { DESKTOP_WORK } from './lib/livecli.mjs';
 import { pickLive, liveOf, desktopBehind } from './lib/live.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
@@ -305,16 +306,19 @@ function suggestionFor(s) {
 // (it doesn't notice turns ChatLens added). One at a time per PC; the page polls the state.
 const refreshes = new Map(); // pcId -> { state: waiting|done|failed, detail, at }
 const refreshAborts = new Map(); // pcId -> AbortController of the waiting one
-function refreshDesktop(pcId, why) {
+function refreshDesktop(pcId, why, stopWork = false) {
   const cur = refreshes.get(pcId);
-  if (cur?.state === 'waiting') return cur;
+  if (cur?.state === 'waiting') {
+    if (!stopWork) return cur;
+    refreshAborts.get(pcId)?.abort(); // it was waiting for background work: start over, without that wait
+  }
   const st = { state: 'waiting', detail: 'Asking the PC…', at: new Date().toISOString(), why };
   refreshes.set(pcId, st);
   const ac = new AbortController();
   refreshAborts.set(pcId, ac);
-  runOnPc({ id: crypto.randomUUID(), kind: 'refresh-desktop', pcId }, {
+  runOnPc({ id: crypto.randomUUID(), kind: 'refresh-desktop', pcId, stopWork: stopWork || undefined }, {
     signal: ac.signal,
-    onLine: (o) => { if (o.type === 'chatlens_refresh') Object.assign(st, { state: o.state, detail: o.detail, at: new Date().toISOString() }); },
+    onLine: (o) => { if (o.type === 'chatlens_refresh') Object.assign(st, { state: o.state, detail: o.detail, work: !!o.work, at: new Date().toISOString() }); },
     onStatus: (text) => { if (st.state === 'waiting') st.detail = text; },
   }).then(() => { if (st.state === 'waiting') Object.assign(st, { state: 'failed', detail: 'The PC did not say whether it worked.' }); },
     (e) => Object.assign(st, { state: 'failed', detail: ac.signal.aborted ? 'Cancelled.' : String(e.message || e), at: new Date().toISOString() }))
@@ -682,7 +686,13 @@ function noteCommands(init) {
 // says what for, e.g. "approve Bash: npm test"), and a question Claude asked that has no answer yet.
 function liveInfo(l) {
   const chat = l.status === 'idle' && !l.desktopIdle ? null : index.get(l.sessionId), s = l.status === 'idle' ? null : chat;
-  return { desktop_behind: (chat && desktopBehind(l, lastMessageAt(chat))) || undefined, status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop', waiting_for: l.status === 'waiting' ? l.waitingFor || null : undefined, asking: (s && openQuestion(s)) || undefined };
+  return { desktop_work: l.desktopWork ? workLabels(index.get(l.sessionId), l.desktopWork) : undefined, desktop_behind: (chat && desktopBehind(l, lastMessageAt(chat))) || undefined, status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop', waiting_for: l.status === 'waiting' ? l.waitingFor || null : undefined, asking: (s && openQuestion(s)) || undefined };
+}
+// What the background work with these tool calls is, as Claude described it.
+function workLabels(s, ids) {
+  const want = new Set(ids), out = [];
+  for (let k = (s?.messages.length || 0) - 1; k >= 0 && want.size; k--) for (const t of s.messages[k].tools || []) if (want.delete(t.id)) out.push(t.desc || t.name);
+  return [...out, ...[...want].map(() => 'Background work')];
 }
 const lastMessageAt = (s) => s?.messages.findLast((m) => m.ts && !m.sidechain)?.ts || null;
 function openQuestion(s) {
@@ -1091,7 +1101,7 @@ async function handle(req, res) {
         if (st?.state === 'waiting') Object.assign(st, { state: 'failed', detail: 'Cancelled.' });
         return json(res, 200, st || { state: 'none' });
       }
-      return json(res, 200, refreshDesktop(pc, 'button'));
+      return json(res, 200, refreshDesktop(pc, 'button', body.stop_work === true));
     }
     return json(res, 200, refreshes.get(url.searchParams.get('pc') || 'default') || { state: 'none' });
   }
@@ -1283,6 +1293,7 @@ async function ask(req, res) {
   if (c.mode === 'pc') {
     const live = liveOf((await liveSessions()).sessions, c.sessionId);
     if (blocksReply(live, c)) return json(res, 409, { error: openMessage(live) });
+    if (stopsDesktopWork(live, c, body)) return json(res, 409, { error: DESKTOP_WORK, desktop_work: workLabels(index.get(c.sessionId), live.desktopWork) });
     // Edit / rewind / retry from before a compaction: Claude Code can't go back that far in this chat.
     const reach = !c.newSession && UUID.test(body.rewind_at || '') ? resumable(index.get(c.sessionId) || {}) : null;
     if (reach && !reach.has(body.rewind_at)) return json(res, 409, { error: 'Nothing was rewound. The conversation can’t be rewound this far back, because the session was compacted after this message.', precompact: true });
@@ -1290,6 +1301,11 @@ async function ask(req, res) {
   return startAsk(c, body, files, prompt, now, { req, res });
 }
 
+// The desktop app's process still runs background work, and this message would replace that process.
+function stopsDesktopWork(live, c, body) {
+  if (c.newSession || body.stop_work === true || !live?.desktopWork) return false;
+  return body.as_me === true || !!desktopBehind(live, lastMessageAt(index.get(c.sessionId)));
+}
 // Is Claude busy in this chat on the PC in a way that must wait? Not when the busy
 // process is ChatLens's own one for the chat (kept for background work, or replying to
 // a task that finished): the next message goes into it, or replaces it.
@@ -1328,7 +1344,7 @@ async function startQueued(c, tries = 0) {
   try {
     if (c.mode === 'pc') {
       const live = liveOf((await liveSessions()).sessions, c.sessionId);
-      if (blocksReply(live, c)) {
+      if (blocksReply(live, c) || stopsDesktopWork(live, c, c.queue[0].body)) {
         if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
         return;
       }
@@ -1401,7 +1417,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         record(event, data);
       }, c.sessionId);
       let relay = null;
-      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true || behind, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
+      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true || behind, answering: body.answering === true, stopWork: body.stop_work === true || undefined, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
           restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined };
       Object.assign(t, { job, conv: c, prompts: new Map() });

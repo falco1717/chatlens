@@ -29,7 +29,7 @@ import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp
 import { claudeExe, onClaudeChoice, STANDALONE_CLAUDE, readModels, readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
 import { projectJob } from '../lib/pcprojects.mjs';
 import { promptArgs, promptSession, answerPrompt, isReadOnly } from '../lib/prompts.mjs';
-import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundOf, anyLiveCli, stopAllCli } from '../lib/livecli.mjs';
+import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundFor, desktopBackground, DESKTOP_WORK, killTree, anyLiveCli, stopAllCli } from '../lib/livecli.mjs';
 import { AgentUpdater, installedAgent, restartPlan, spawnReplacement, waitForPredecessor } from '../lib/agentupdate.mjs';
 
 // An update checks that a new agent loads before it swaps it in: it runs it with --selftest.
@@ -242,9 +242,10 @@ async function liveSessions() {
     try {
       const j = JSON.parse(await fsp.readFile(path.join(CFG.sessions, n), 'utf8'));
       if (!j.sessionId || !pidAlive(j.pid)) continue;
+      const bg = await backgroundFor(j, CFG.projects);
       out.push({ sessionId: j.sessionId, name: j.name || null, status: j.status || null, updatedAt: j.updatedAt || null,
         statusUpdatedAt: j.statusUpdatedAt || null, waitingFor: j.waitingFor || null, entrypoint: j.entrypoint || null, kind: j.kind || null,
-        ...(backgroundOf(j.sessionId) ? { bg: backgroundOf(j.sessionId) } : {}) }); // background work running in ChatLens's process
+        ...(bg ? { bg } : {}) }); // background work running in that process
     } catch { /* mid-write */ }
   }
   out.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
@@ -348,7 +349,7 @@ function processName(pid) {
 // A chat open but idle in the desktop app has a Claude process waiting in the
 // background. Stop that one process so the chat has a single writer; the desktop
 // app reloads the chat from its transcript when you click back into it.
-async function takeOver(sessionId, { answering = false } = {}) {
+async function takeOver(sessionId, { answering = false, stopWork = false } = {}) {
   const entries = [];
   for (const n of await fsp.readdir(CFG.sessions).catch(() => [])) {
     if (!n.endsWith('.json')) continue;
@@ -360,8 +361,10 @@ async function takeOver(sessionId, { answering = false } = {}) {
     if (!waitingForYou && Date.now() - (j.statusUpdatedAt || 0) < 5000) return 'That chat was just used on this PC. Try again in a few seconds.';
     const name = processName(j.pid);
     if (!name || !name.startsWith('claude')) return `Could not confirm the process holding that chat (pid ${j.pid} is ${name || 'unknown'}), so it was left alone.`;
-    log('taking over session', sessionId, 'from idle pid', j.pid, `(${j.entrypoint || '?'})`);
-    try { process.kill(j.pid); } catch (e) { return `Could not stop the idle process for that chat: ${e.message}`; }
+    const work = (await desktopBackground(j, CFG.projects))?.length || 0;
+    if (work && !stopWork) return DESKTOP_WORK;
+    log('taking over session', sessionId, 'from idle pid', j.pid, `(${j.entrypoint || '?'})`, work ? `and stopping its background work (${work})` : '');
+    try { if (work) killTree(j.pid); else process.kill(j.pid); } catch (e) { return `Could not stop the idle process for that chat: ${e.message}`; }
     for (let i = 0; i < 50 && pidAlive(j.pid); i++) await new Promise((r) => setTimeout(r, 100));
     if (pidAlive(j.pid)) return 'The idle process for that chat did not stop in time.';
   }
@@ -407,10 +410,10 @@ async function runJob(ch, job) {
     log('job', job.id, 'refreshing the desktop app');
     const ac = new AbortController();
     jobsRunning.set(job.id, { kill: () => ac.abort() }); // so Cancel in ChatLens can stop the wait
-    const r = await refreshDesktopApp({ live: liveSessions, signal: ac.signal, onStatus: (detail) => send({ type: 'chatlens_refresh', state: 'waiting', detail }) })
+    const r = await refreshDesktopApp({ live: liveSessions, signal: ac.signal, stopWork: job.stopWork === true, onStatus: (detail, work) => send({ type: 'chatlens_refresh', state: 'waiting', detail, work: !!work }) })
       .finally(() => jobsRunning.delete(job.id));
     log('job', job.id, r.ok ? 'desktop app refreshed' : 'desktop refresh failed:', r.ok ? '' : r.detail);
-    await send({ type: 'chatlens_refresh', state: r.ok ? 'done' : 'failed', detail: r.detail });
+    await send({ type: 'chatlens_refresh', state: r.ok ? 'done' : 'failed', detail: r.detail, work: !!r.work });
     return send({ type: 'chatlens_exit', code: 0 });
   }
   // A job kind this agent doesn't have yet must not run as a reply.
@@ -458,7 +461,7 @@ async function runJob(ch, job) {
   if (!cli) {
     // One writer per transcript: take the chat over from the desktop app if it's idle there, never if busy.
     if (!job.newSession) {
-      const blocked = await takeOver(job.sessionId, { answering: !!job.answering });
+      const blocked = await takeOver(job.sessionId, { answering: !!job.answering, stopWork: job.stopWork === true });
       if (blocked) return fail(blocked);
     }
     if (!job.newSession && job.restoreAt) {
