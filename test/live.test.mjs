@@ -32,3 +32,9 @@ test('not behind: opened after the last message, ran the last turn itself, worki
   assert.equal(desktopBehind(undefined, at(9)), null);
   assert.equal(desktopBehind(liveOf([{ ...desk('idle', 5), statusUpdatedAt: undefined }], 's'), at(9)), null);
 });
+test('background work here: that process counts, and the desktop copy is to be left alone', () => {
+  const bg = { ...cli('idle', 1), bg: ['toolu_1'] };
+  both(desk('idle', 5), bg, (l) => { assert.equal(l.entrypoint, 'sdk-cli'); assert.deepEqual(desktopBehind(l, at(4)), { since: T0 + 5 * 60e3, busy: false, work: true }); });
+  both(desk('busy', 5), bg, (l) => assert.equal(l.entrypoint, 'claude-desktop'));
+  both(desk('idle', 5), { ...bg, bg: [] }, (l) => assert.equal(desktopBehind(l, at(4)), null)); // the work ended
+});

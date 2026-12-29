@@ -1598,7 +1598,7 @@ function updateReplyState() {
   const shown = $('#replyBar').dataset.notice || '';
   let want = '';
   const behind = state.replyMode === 'continue' && live?.desktop_behind;
-  if (behind) want = blocked ? 'behind-blocked' : behind.busy || ownTurn ? 'behind-busy' : 'behind';
+  if (behind) want = behind.work && !ownTurn ? 'behind-work' : blocked ? 'behind-blocked' : behind.busy || ownTurn ? 'behind-busy' : 'behind';
   else if (blocked) want = 'busy';
   else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = $('#asMe').checked ? 'idle-me' : 'idle';
   else if (state.replyMode === 'continue' && c?.fork_of) want = 'copy';
@@ -1607,6 +1607,8 @@ function updateReplyState() {
     else if (want === 'busy') {
       replyNotice(`<b>Claude is working in this chat on ${esc(PC())}.</b> You can reply as soon as it finishes; this box unlocks by itself. <button type="button" class="linkish" data-ask>Ask about it instead</button>`, true);
       $('#replyNotice [data-ask]').onclick = askAboutChat;
+    } else if (want === 'behind-work') {
+      replyNotice('<b>Claude still has background work running in this chat.</b> It is also open in the desktop app, which won’t show how the work ends. Don’t type in it there: that would stop the work. Messages you send here are fine.', true);
     } else if (want.startsWith('behind')) {
       const at = new Date(behind.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
       const day = new Date(behind.since).toDateString() === new Date().toDateString() ? '' : ` on ${new Date(behind.since).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
