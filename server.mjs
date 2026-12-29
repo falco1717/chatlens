@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ChatIndex, renderForModel, deadBranches, editedPrompts, resumable } from './lib/indexer.mjs';
 import { buildChatTools, runTurn, forkChat, messageHandler, testClaudeLogin, suggestReply, onRateLimit, MODELS } from './lib/agent.mjs';
 import { runOnPc, answerOnPc, steerOnPc, liveSessions as localLive, cleanBridge } from './lib/pcrun.mjs';
+import { pickLive, liveOf, desktopBehind } from './lib/live.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
@@ -397,7 +398,7 @@ setInterval(async () => {
     if (live.stale) return;
     if (live.sessions.some((l) => !index.get(l.sessionId)) || [...push.stopped.keys()].some((sid) => !index.get(sid))) await index.ensureFresh(); // perhaps a chat that just started
     for (const sid of new Set([...live.sessions.filter((l) => l.status && l.status !== 'idle').map((l) => l.sessionId), ...push.stopped.keys()])) await index.refreshSession(sid).catch(() => {});
-    push.tick(new Map(live.sessions.map((l) => [l.sessionId, liveInfo(l)])));
+    push.tick(new Map([...pickLive(live.sessions).values()].map((l) => [l.sessionId, liveInfo(l)])));
   } catch (e) { console.error('push watch:', e.message); } finally { pushLooking = false; }
 }, 4000).unref();
 
@@ -680,9 +681,10 @@ function noteCommands(init) {
 // A running chat as the page sees it: busy / idle / waiting (Claude Code shows a prompt and
 // says what for, e.g. "approve Bash: npm test"), and a question Claude asked that has no answer yet.
 function liveInfo(l) {
-  const s = l.status === 'idle' ? null : index.get(l.sessionId);
-  return { status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop', waiting_for: l.status === 'waiting' ? l.waitingFor || null : undefined, asking: (s && openQuestion(s)) || undefined };
+  const chat = l.status === 'idle' && !l.desktopIdle ? null : index.get(l.sessionId), s = l.status === 'idle' ? null : chat;
+  return { desktop_behind: (chat && desktopBehind(l, lastMessageAt(chat))) || undefined, status: l.status, since: l.statusUpdatedAt, desktop: l.entrypoint === 'claude-desktop', waiting_for: l.status === 'waiting' ? l.waitingFor || null : undefined, asking: (s && openQuestion(s)) || undefined };
 }
+const lastMessageAt = (s) => s?.messages.findLast((m) => m.ts && !m.sidechain)?.ts || null;
 function openQuestion(s) {
   const answered = new Set();
   for (let k = s.messages.length - 1, n = 0; k >= 0 && n < 60; k--, n++) {
@@ -786,7 +788,7 @@ async function handle(req, res) {
     const r = index.list({ query: url.searchParams.get('q') || undefined, project: url.searchParams.get('project') || undefined, pc: url.searchParams.get('pc') || undefined, limit: 5000 });
     const forks = forkIds(), started = startedIds();
     const live = await liveSessions();
-    const liveBy = new Map(live.sessions.map((x) => [x.sessionId, x]));
+    const liveBy = pickLive(live.sessions);
     r.items.forEach((x) => {
       if (forks.has(x.session_id)) x.chatlens_fork = true;
       if (started.has(x.session_id)) x.started_here = true;
@@ -796,7 +798,7 @@ async function handle(req, res) {
     });
     r.live_at = live.at; r.live_stale = live.stale;
     const facts = turnFacts();
-    decorateRows(r.items, { state: sidebar, sessions: new Map(index.sessions().map((s) => [s.id, s])), live: live.sessions, facts: (id) => facts.get(id), titleOf: sidebarCtx.titleOf });
+    decorateRows(r.items, { state: sidebar, sessions: new Map(index.sessions().map((s) => [s.id, s])), live: [...liveBy.values()], facts: (id) => facts.get(id), titleOf: sidebarCtx.titleOf });
     r.sections = sidebar.s.sections;
     retryTitles(sidebarCtx, live.sessions);
     return json(res, 200, r);
@@ -914,7 +916,7 @@ async function handle(req, res) {
     await index.refreshSession(m[1]);
     const s = index.get(m[1]);
     if (!s) return json(res, 404, { error: 'not found' });
-    const live = (await liveSessions()).sessions.find((x) => x.sessionId === s.id);
+    const live = liveOf((await liveSessions()).sessions, s.id);
     if (live?.status === 'busy') return json(res, 200, { suggestion: null, busy: true });
     return json(res, 200, { suggestion: await suggestionFor(s) });
   }
@@ -922,7 +924,7 @@ async function handle(req, res) {
     const s = index.get(m[1]);
     if (!s) return json(res, 404, { error: 'not found' });
     const ls = await liveSessions();
-    return json(res, 200, chatDetails(s, ls.stale ? undefined : ls.sessions.find((x) => x.sessionId === s.id) || null));
+    return json(res, 200, chatDetails(s, ls.stale ? undefined : liveOf(ls.sessions, s.id) || null));
   }
   // Changes: every file the chat changed; ?file=<key> gives that file's edits with full inputs.
   if ((m = p.match(/^\/api\/chat\/([\w-]+)\/changes$/))) {
@@ -1030,7 +1032,7 @@ async function handle(req, res) {
     if (url.searchParams.has('brief')) {
       // What the page needs to notice replies finishing and Claude waiting for you (polled while the tab is hidden).
       await index.ensureFresh();
-      return json(res, 200, { at: live.at, stale: live.stale, sessions: live.sessions.filter((l) => index.get(l.sessionId)).map((l) => ({ session_id: l.sessionId, ...liveInfo(l) })) });
+      return json(res, 200, { at: live.at, stale: live.stale, sessions: [...pickLive(live.sessions).values()].filter((l) => index.get(l.sessionId)).map((l) => ({ session_id: l.sessionId, ...liveInfo(l) })) });
     }
     return json(res, 200, live);
   }
@@ -1069,7 +1071,7 @@ async function handle(req, res) {
     const s = index.get(session_id);
     if (!s) return json(res, 404, { error: 'chat not found' });
     // Idle in the desktop app is fine (the PC takes it over); busy is not.
-    const live = (await liveSessions()).sessions.find((x) => x.sessionId === s.id);
+    const live = liveOf((await liveSessions()).sessions, s.id);
     let c = conversations.find((x) => x.mode === 'pc' && x.sessionId === s.id);
     if (blocksReply(live, c)) return json(res, 409, { error: 'busy', status: live.status, message: openMessage(live) });
     if (!c) {
@@ -1279,7 +1281,7 @@ async function ask(req, res) {
     return json(res, 200, { queued: true, position: c.queue.length });
   }
   if (c.mode === 'pc') {
-    const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
+    const live = liveOf((await liveSessions()).sessions, c.sessionId);
     if (blocksReply(live, c)) return json(res, 409, { error: openMessage(live) });
     // Edit / rewind / retry from before a compaction: Claude Code can't go back that far in this chat.
     const reach = !c.newSession && UUID.test(body.rewind_at || '') ? resumable(index.get(c.sessionId) || {}) : null;
@@ -1325,7 +1327,7 @@ async function startQueued(c, tries = 0) {
   let body, files, prompt, empty = false;
   try {
     if (c.mode === 'pc') {
-      const live = (await liveSessions()).sessions.find((x) => x.sessionId === c.sessionId);
+      const live = liveOf((await liveSessions()).sessions, c.sessionId);
       if (blocksReply(live, c)) {
         if (tries < 120) setTimeout(() => startQueued(c, tries + 1), 5000); // its process is still winding down
         return;
@@ -1391,12 +1393,15 @@ async function startAsk(c, body, files, prompt, now, viewer) {
       // A resumed session reports its lifetime cost; show just this turn's.
       await index.refreshSession(c.sessionId);
       const prior = index.get(c.sessionId)?.costUSD;
+      // Never into a desktop window that missed part of this chat: Claude would answer there without it.
+      // The message runs here instead, which closes that old copy.
+      const behind = !c.newSession && !!desktopBehind(liveOf((await liveSessions()).sessions, c.sessionId), lastMessageAt(index.get(c.sessionId)));
       const handle = messageHandler((event, data) => {
         if (event === 'done' && prior != null && data.cost_usd >= prior) data = { ...data, cost_usd: data.cost_usd - prior };
         record(event, data);
       }, c.sessionId);
       let relay = null;
-      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
+      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true || behind, answering: body.answering === true, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
           restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined };
       Object.assign(t, { job, conv: c, prompts: new Map() });

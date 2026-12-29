@@ -1597,7 +1597,9 @@ function updateReplyState() {
   $('#replyBar .send').disabled = blocked;
   const shown = $('#replyBar').dataset.notice || '';
   let want = '';
-  if (blocked) want = 'busy';
+  const behind = state.replyMode === 'continue' && live?.desktop_behind;
+  if (behind) want = blocked ? 'behind-blocked' : behind.busy || ownTurn ? 'behind-busy' : 'behind';
+  else if (blocked) want = 'busy';
   else if (state.replyMode === 'continue' && live?.desktop && !ownTurn) want = $('#asMe').checked ? 'idle-me' : 'idle';
   else if (state.replyMode === 'continue' && c?.fork_of) want = 'copy';
   if (want !== shown) {
@@ -1605,6 +1607,12 @@ function updateReplyState() {
     else if (want === 'busy') {
       replyNotice(`<b>Claude is working in this chat on ${esc(PC())}.</b> You can reply as soon as it finishes; this box unlocks by itself. <button type="button" class="linkish" data-ask>Ask about it instead</button>`, true);
       $('#replyNotice [data-ask]').onclick = askAboutChat;
+    } else if (want.startsWith('behind')) {
+      const at = new Date(behind.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const day = new Date(behind.since).toDateString() === new Date().toDateString() ? '' : ` on ${new Date(behind.since).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+      replyNotice(`<b>The desktop app’s copy of this chat is out of date.</b> It stopped at ${esc(at + day)} and doesn’t show what came after. ${want === 'behind'
+        ? 'Don’t type in it there: Claude would answer without the newer messages. Continue here, or <button type="button" class="linkish" data-refresh-desktop>refresh the desktop app</button> (restarts it once its own chats are idle).'
+        : `Claude is still working here, so leave that window alone until it finishes.${blocked ? ' This box unlocks by itself then.' : ''}`}`, true);
     } else if (want === 'idle-me') {
       replyNotice(live.status === 'busy'
         ? `<b>Claude is busy in this chat in the desktop app.</b> "Send as me" can only go in once it finishes. Turn it off to relay your message into that window now; it waits its turn there, but a relayed message can't approve anything.`
@@ -1616,7 +1624,7 @@ function updateReplyState() {
     } else $('#replyNotice').classList.add('hidden');
     $('#replyBar').dataset.notice = want;
   }
-  $('#asMeWrap').classList.toggle('hidden', !(state.replyMode === 'continue' && live?.desktop));
+  $('#asMeWrap').classList.toggle('hidden', !(state.replyMode === 'continue' && live?.desktop && !behind)); // a copy that is behind gets no message
 }
 setReplyMode(state.replyMode);
 // key: a closed notice of that kind stays closed (remembered); true: closable for now only.
@@ -1697,13 +1705,15 @@ async function continueInline(sessionId, text, opts = {}) {
   } catch (err) { replyNotice(esc(err.message)); return; }
   return sendInline(conv, sessionId, text, opts);
 }
+// With the switch on, or when the desktop app's copy is out of date: then nothing is relayed into it.
+const sendsAsMe = (sid) => !!state.byId.get(sid)?.live?.desktop_behind || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked);
 async function sendInline(conv, sessionId, text, opts = {}) {
   state.suggest = null;
   if ($('#replyNotice').dataset.kind === 'unsent') { $('#replyNotice').classList.add('hidden'); $('#replyNotice').dataset.kind = ''; }
   $('#reply').value = ''; autoGrow($('#reply')); if (coarse) $('#reply').blur();
   const rw = opts.rewind || (state.rewind?.sid === sessionId ? state.rewind : null);
   // An edit or rewind takes the chat over (a relayed message can't change its history).
-  const asMe = !!rw || (!opts.relay && (opts.asMe || (!$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked)));
+  const asMe = !!rw || (!opts.relay && (opts.asMe || sendsAsMe(sessionId)));
   const files = opts.noFiles ? [] : takeFiles('reply');
   const chat = state.chat;
   if (rw) { endRewind(true); for (let k = rw.i; k < state.rendered; k++) removeEntryEls(k); state.rendered = Math.min(state.rendered, rw.i); regroup(); }
@@ -3751,7 +3761,7 @@ function saveChatSettings(sid) {
 $('#reply').addEventListener('input', updateSendButton);
 async function queueSend(p, text) {
   const files = takeFiles('reply');
-  const asMe = !$('#asMeWrap').classList.contains('hidden') && $('#asMe').checked;
+  const asMe = sendsAsMe(p.sessionId);
   $('#reply').value = ''; autoGrow($('#reply')); updateSendButton();
   let r;
   try {
