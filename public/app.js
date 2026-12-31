@@ -1071,10 +1071,24 @@ function visible(e) {
 }
 
 // Pictures attached to a message, drawn above its bubble like the desktop app does.
-function imgsHTML(e, sid) {
-  if (!e.imgs || (!sid && state.chat?.subagent)) return '';
+// What ChatLens adds under a message about its attachments (lib/uploads.mjs, lib/video.mjs).
+const NOTES = /\n\n\[(Attached files|Video stills) — [^\]\n]*\]\n/;
+function splitNotes(text) {
+  const cut = text.search(NOTES), main = text.slice(0, cut), files = [], videos = [];
+  for (const l of text.slice(cut).split('\n')) {
+    const v = /^- (.+) \(([^(]*), \d+×\d+\): (\d+) stills: /.exec(l), f = !v && /^- (.+?) \(/.exec(l);
+    if (v) videos.push({ name: v[1], len: v[2], stills: Number(v[3]) });
+    else if (f) files.push({ name: f[1].split(/[\\/]/).pop() });
+  }
+  return { main, videos, files: files.filter((f) => !videos.some((v) => v.name === f.name || f.name.startsWith(`${v.name.replace(/\.[^.]+$/, '').slice(0, 60)} still `))) };
+}
+// A message's own words, to copy or write again: stills don't come along with those.
+const ownText = (e) => (e.role === 'user' && /\n\n\[Video stills — /.test(e.text || '') ? splitNotes(e.text).main : e.text || '');
+const userActionsHTML = (e, sid) => `${e.edited ? `<div class="editedMark" title="${esc(fmtDate(e.ts))}">(edited)</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork from here&#10;Starts a new session from this point. This one stays as it is." aria-label="Fork from here"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to here&#10;${e.precompact ? PRECOMPACT_TIP : 'Takes this message and everything after it out of the conversation.'}" aria-label="Rewind to here"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit message&#10;${e.precompact ? PRECOMPACT_TIP : 'Saving sends this as your latest message and restarts from here.'}" aria-label="Edit message"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy message" aria-label="Copy message"><svg><use href="#i-copy"/></svg></button></div>` : ''}`;
+function imgsHTML(e, sid, from = 0, to = e.imgs) {
+  if (!e.imgs || to <= from || (!sid && state.chat?.subagent)) return '';
   const id = sid || state.chat?.session_id;
-  return `<div class="imgs">${Array.from({ length: e.imgs }, (_, k) => `<button type="button" class="thumb" data-src="/img/${id}/${e.i}/${k}" aria-label="Open image ${k + 1}"><img loading="lazy" alt="" src="/img/${id}/${e.i}/${k}"></button>`).join('')}</div>`;
+  return `<div class="imgs">${Array.from({ length: to - from }, (_, k) => k + from).map((k) => `<button type="button" class="thumb" data-src="/img/${id}/${e.i}/${k}" aria-label="Open image ${k + 1}"><img loading="lazy" alt="" src="/img/${id}/${e.i}/${k}"></button>`).join('')}</div>`;
 }
 function entryHTML(e, prefix = 'e', sid = '') {
   // Only system notes and messages from elsewhere get a label; the rest reads like the app.
@@ -1092,15 +1106,16 @@ function entryHTML(e, prefix = 'e', sid = '') {
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + planLinesHTML(e) + sessionCardsHTML(e, sid);
     return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
-  if (e.role === 'user' && !e.meta && (e.text || '').includes('\n\n[Attached files — open them with the Read tool]\n')) {
-    // Attachments sent from ChatLens: show them as chips, not as file paths.
-    const [main, list] = e.text.split('\n\n[Attached files — open them with the Read tool]\n');
-    const names = list.split('\n').map((l) => /^- (.+?) \(/.exec(l)?.[1]).filter(Boolean).map((p) => ({ name: p.split(/[\\/]/).pop() }));
-    return `${imgsHTML(e, sid)}<div class="body">${esc(main)}</div>${filesLine(names)}${head}`;
+  if (e.role === 'user' && !e.meta && NOTES.test(e.text || '')) {
+    // Attachments sent from ChatLens: show them as chips, not as file paths; a video's stills fold up behind it.
+    const { main, files, videos } = splitNotes(e.text), n = videos.reduce((k, v) => k + v.stills, 0);
+    const inMsg = e.imgs >= n ? n : 0; // (relayed into the desktop app, the stills are files)
+    const vids = videos.length ? `<details class="stills"><summary>🎬 ${esc(videos.map((v) => `${v.name} · ${v.len}`).join(', '))} · ${plural(n, 'still')}</summary>${inMsg ? imgsHTML(e, sid, e.imgs - n) : ''}</details>` : '';
+    return `${inMsg ? imgsHTML(e, sid, 0, e.imgs - n) : imgsHTML(e, sid)}${vids}${main ? `<div class="body">${esc(main)}</div>` : ''}${filesLine(files)}${userActionsHTML(e, sid)}${head}`;
   }
   if (e.role === 'summary') return compactRowHTML(e);
   if (isStopNote(e)) return '<div class="statusRow stopRow">You stopped Claude’s response</div>';
-  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${e.edited ? `<div class="editedMark" title="${esc(fmtDate(e.ts))}">(edited)</div>` : ''}${e.uuid && !sid && !state.chat?.subagent ? `<div class="uActions"><span class="msgWhen" title="${esc(fmtDate(e.ts))}">${esc(agoText(e.ts))}</span><button type="button" class="iconBtn editMsg" data-edit="${e.i}" title="Fork from here&#10;Starts a new session from this point. This one stays as it is." aria-label="Fork from here"><svg><use href="#i-fork"/></svg></button>${e.parent ? `<button type="button" class="iconBtn" data-msg-rewind="${e.i}" title="Rewind to here&#10;${e.precompact ? PRECOMPACT_TIP : 'Takes this message and everything after it out of the conversation.'}" aria-label="Rewind to here"><svg><use href="#i-undo"/></svg></button><button type="button" class="iconBtn" data-msg-edit="${e.i}" title="Edit message&#10;${e.precompact ? PRECOMPACT_TIP : 'Saving sends this as your latest message and restarts from here.'}" aria-label="Edit message"><svg><use href="#i-pencil"/></svg></button>` : ''}<button type="button" class="iconBtn" data-copy="${e.i}" title="Copy message" aria-label="Copy message"><svg><use href="#i-copy"/></svg></button></div>` : ''}${head}`;
+  if (e.role === 'user' && !e.meta) return `${imgsHTML(e, sid)}${e.text ? `<div class="body">${esc(e.text)}</div>` : ''}${userActionsHTML(e, sid)}${head}`;
   return head + `<div class="body">${esc(e.text)}</div>`;
 }
 const PRECOMPACT_TIP = 'From before the session was compacted: this chat can’t be rewound that far, so sending starts a new chat from here.';
@@ -3111,25 +3126,25 @@ const attach = { reply: [], prompt: [] };
 const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const readyFiles = (t) => attach[t].filter((f) => f.id);
 const uploading = (t) => attach[t].some((f) => !f.id && !f.error);
-function takeFiles(t) { const ready = readyFiles(t); attach[t] = []; renderFiles(t); return ready.map(({ id, name, type, size, url }) => ({ id, name, type, size, url })); }
+function takeFiles(t) { const ready = readyFiles(t); attach[t] = []; renderFiles(t); return ready.map(({ id, name, type, size, url, seconds, stills }) => ({ id, name, type, size, url, seconds, stills })); }
 function filesLine(files) {
   if (!files?.length) return '';
   const pics = files.filter((f) => f.url && /^image\//.test(f.type || ''));
   const rest = files.filter((f) => !pics.includes(f));
   return (pics.length ? `<div class="imgs">${pics.map((f) => `<button type="button" class="thumb" data-src="${f.url}" aria-label="Open ${esc(f.name)}"><img alt="" src="${f.url}"></button>`).join('')}</div>` : '') +
-    (rest.length ? `<div class="msgFiles">${rest.map((f) => `<span>📎 ${esc(f.name)}</span>`).join('')}</div>` : '');
+    (rest.length ? `<div class="msgFiles">${rest.map((f) => `<span>${/^video\//.test(f.type || '') ? '🎬' : '📎'} ${esc(f.name)}</span>`).join('')}</div>` : '');
 }
 
 function renderFiles(t) {
   const box = $(t === 'reply' ? '#replyFiles' : '#promptFiles');
   box.innerHTML = attach[t].map((f, i) => f.url ? `
-    <div class="fileThumb ${f.error ? 'error' : f.id ? '' : 'uploading'}" title="${esc(f.error || f.name)}">
-      <img src="${f.url}" alt="">${f.error ? '<span class="ftNote">failed</span>' : f.id ? '' : '<span class="ftNote">…</span>'}
+    <div class="fileThumb ${f.error ? 'error' : f.id ? '' : 'uploading'}" title="${esc(f.error || (f.stills ? `${f.name}: Claude sees ${f.stills} stills from it, without sound` : f.name))}">
+      <img src="${f.url}" alt="">${f.error ? '<span class="ftNote">failed</span>' : !f.id ? '<span class="ftNote">…</span>' : f.stills ? `<span class="ftNote">🎬 ${fmtClip(f.seconds)}</span>` : ''}
       <button type="button" class="fx" data-t="${t}" data-i="${i}" aria-label="Remove ${esc(f.name)}"><svg><use href="#i-close"/></svg></button>
     </div>` : `
     <div class="fileChip ${f.error ? 'error' : f.id ? '' : 'uploading'}" title="${esc(f.error || f.name)}">
       ${f.url ? `<img src="${f.url}" alt="">` : `<span class="ficon">${esc((f.name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase())}</span>`}
-      <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsize">${f.error ? 'failed' : f.id ? fmtSize(f.size) : 'uploading…'}</span></span>
+      <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsize">${f.error ? esc(f.error) : f.id ? fmtSize(f.size) : f.note || 'uploading…'}</span></span>
       <button type="button" class="fx" data-t="${t}" data-i="${i}" aria-label="Remove ${esc(f.name)}"><svg><use href="#i-close"/></svg></button>
     </div>`).join('');
 }
@@ -3138,17 +3153,44 @@ document.addEventListener('click', (e) => {
   if (x) { const f = attach[x.dataset.t].splice(Number(x.dataset.i), 1)[0]; if (f?.url) URL.revokeObjectURL(f.url); renderFiles(x.dataset.t); }
 });
 
+const fmtClip = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '');
+// Small files go up in one request, larger ones in parts, so a dropped connection costs one part and not the file.
+const PART = 8 * 1024 * 1024;
+async function uploadFile(file, name, say, gone) {
+  const post = async (q, body) => {
+    const r = await fetch(`/api/uploads?${new URLSearchParams(q)}`, { method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': file.type || 'application/octet-stream' }, body });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.error || r.statusText || `Upload failed (${r.status})`), { final: r.status < 500 });
+    return j;
+  };
+  if (file.size <= PART) return post({ name }, file);
+  const { id } = await post({ name, size: file.size });
+  for (let have = 0, tries = 0; ;) {
+    if (gone()) return null;
+    const last = have + PART >= file.size;
+    say(last && /^video\//.test(file.type) ? 'taking stills…' : `${Math.floor((have / file.size) * 100)}%`);
+    try {
+      const j = await post({ part: id, offset: have }, file.slice(have, have + PART));
+      if (j.name) return j;
+      if (j.have === have) await new Promise((r) => setTimeout(r, 1000)); // still writing the last try
+      have = j.have; tries = 0;
+    } catch (e) {
+      if (e.final || ++tries > 5) throw e;
+      say('connection lost, trying again…');
+      await new Promise((r) => setTimeout(r, 1500 * tries));
+    }
+  }
+}
 async function addFiles(t, list) {
   for (const file of [...list].slice(0, 10)) {
     const name = file.name && file.name !== 'image.png' ? file.name : `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     const f = { name, size: file.size, type: file.type, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : null };
     attach[t].push(f); renderFiles(t);
     try {
-      if (file.size > 25 * 1024 * 1024) throw new Error('Files can be up to 25 MB.');
-      const r = await fetch(`/api/uploads?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'X-ChatLens': '1', 'Content-Type': file.type || 'application/octet-stream' }, body: file });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || r.statusText);
-      Object.assign(f, { id: j.id, size: j.size, name: j.name });
+      const j = await uploadFile(file, name, (note) => { f.note = note; renderFiles(t); }, () => !attach[t].includes(f));
+      if (!j) continue; // removed meanwhile
+      Object.assign(f, { id: j.id, size: j.size, name: j.name, seconds: j.seconds, stills: j.stills });
+      if (j.poster) f.url = URL.createObjectURL(new Blob([Uint8Array.from(atob(j.poster), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }));
     } catch (err) { f.error = err.message; }
     renderFiles(t);
   }
@@ -3967,7 +4009,7 @@ function beginFork(e, why) {
     const k = Number((el.id.match(/^e(\d+)/) || [])[1]);
     el.classList.toggle('afterEdit', Number.isFinite(k) && k >= e.i);
   });
-  $('#reply').value = e.text || '';
+  $('#reply').value = ownText(e);
   autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
   $('#reply').focus();
 }
@@ -4031,7 +4073,7 @@ function beginRewind(e, kind, files) {
   bar.insertAdjacentHTML('beforeend', `<button type="button" class="noticeX" data-rewind-cancel aria-label="Close" title="Close (${kind === 'edit' ? 'stop editing' : 'undo the rewind'})"><svg><use href="#i-close"/></svg></button>`);
   bar.classList.add('closable');
   bar.classList.remove('hidden');
-  $('#reply').value = e.text || ''; autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
+  $('#reply').value = ownText(e); autoGrow($('#reply')); updateSendButton(); setReplyPlaceholder();
   $('#reply').focus();
 }
 function endRewind(keepText) {
@@ -4083,7 +4125,7 @@ document.addEventListener('click', async (ev) => {
   const e = chat.entries[Number(t.dataset.msgEdit ?? t.dataset.msgRewind ?? t.dataset.copy ?? t.dataset.retry)];
   if (!e) return;
   if (t.dataset.copy !== undefined) {
-    try { await navigator.clipboard.writeText(e.text || ''); t.dataset.copyTip ||= t.title; t.classList.add('copied'); t.title = 'Copied'; setTimeout(() => { t.classList.remove('copied'); t.title = t.dataset.copyTip || 'Copy'; }, 1500); } catch { replyNotice('The browser blocked copying.'); }
+    try { await navigator.clipboard.writeText(ownText(e)); t.dataset.copyTip ||= t.title; t.classList.add('copied'); t.title = 'Copied'; setTimeout(() => { t.classList.remove('copied'); t.title = t.dataset.copyTip || 'Copy'; }, 1500); } catch { replyNotice('The browser blocked copying.'); }
     return;
   }
   // From before a compaction this chat can't be rewound there: a new chat from that point instead.
@@ -4095,6 +4137,7 @@ document.addEventListener('click', async (ev) => {
     const u = [...chat.entries].slice(0, e.i).reverse().find((x) => x.role === 'user' && !x.meta && !x.dead && x.uuid);
     if (!u?.parent) return replyNotice('There is no earlier message to retry from.');
     if (state.pending && !state.pending.done) return replyNotice('Wait for the running reply to finish (or stop it) first.');
+    if (ownText(u) !== (u.text || '')) return replyNotice('Retry can’t send a video again. Edit that message and attach the video once more.');
     return continueInline(chat.session_id, u.text || '', { rewind: { sid: chat.session_id, i: u.i, at: u.parent, uuid: u.uuid } });
   }
 });
@@ -5031,7 +5074,7 @@ $('#transcript').addEventListener('contextmenu', (ev) => {
     if (b.dataset.act === 'attach') return attachQuote(e.text || '');
     const sel = { copy: '[data-copy]', rewind: '[data-msg-rewind]', fork: '[data-edit]' }[b.dataset.act];
     if (sel) return ent.querySelector(sel)?.click();
-    try { await navigator.clipboard.writeText(e.text || ''); } catch { replyNotice('The browser blocked copying.'); }
+    try { await navigator.clipboard.writeText(ownText(e)); } catch { replyNotice('The browser blocked copying.'); }
   };
 });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('#msgMenu')) closeMsgMenu(); });

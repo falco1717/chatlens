@@ -20,7 +20,7 @@ Windows commands run in PowerShell on the PC.
 
 - Linux with Docker Engine and the Compose plugin **2.24 or newer**. Check with `docker compose version`
   (older versions reject the `required: false` line in `compose.yaml`).
-- `git`, and a few GB of disk: the image is about 1 GB, and ChatLens keeps a copy of every attached PC's
+- `git`, and a few GB of disk: the image is about 1.5 GB, and ChatLens keeps a copy of every attached PC's
   transcripts.
 - The container is limited to 2 GB of memory (`mem_limit` in `compose.yaml`).
 
@@ -179,7 +179,7 @@ Whatever the proxy, it must:
 - not buffer server-sent events (replies stream as `text/event-stream`; ChatLens sends
   `X-Accel-Buffering: no` and a ping every 10 seconds);
 - accept request bodies of at least 80 MB (a PC uploads a transcript of up to 64 MB in one request;
-  attachments are up to 25 MB).
+  attachments go up in parts of at most 25 MB, also larger videos).
 
 **Traefik:** `deploy/example/` has a compose file that joins an external `proxy` network and a file-provider
 route (`traefik-chatlens.yml`). With `CHATLENS_AUTH=builtin`, delete the router's `middlewares` lines and the

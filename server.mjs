@@ -14,7 +14,8 @@ import { DESKTOP_WORK } from './lib/livecli.mjs';
 import { pickLive, liveOf, desktopBehind } from './lib/live.mjs';
 import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
-import { Uploads, attachmentNote, MAX_FILE, MAX_JOB } from './lib/uploads.mjs';
+import { Uploads, attachmentNote, MAX_FILE, MAX_PART, MAX_JOB } from './lib/uploads.mjs';
+import { withStills } from './lib/video.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 import { PushService, handlePush } from './lib/push.mjs';
 import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
@@ -46,7 +47,7 @@ function originOf(req) {
 const WORKSPACE = process.env.CHATLENS_WORKSPACE || path.join(ROOT, 'workspace');
 const DATA = process.env.CHATLENS_DATA_DIR || path.join(ROOT, 'data');
 const CONV_FILE = path.join(DATA, 'conversations.json');
-const uploads = new Uploads(path.join(DATA, 'uploads'));
+const uploads = new Uploads(path.join(DATA, 'uploads'), { keepVideos: !HOSTED });
 const downloadLinks = new DownloadLinks(DATA);
 // The data folders are made on first start; a bind-mounted folder must belong to the container's user.
 try {
@@ -819,11 +820,15 @@ async function handle(req, res) {
   if (p === '/api/transcript-folders') return json(res, 200, index.projects(url.searchParams.get('pc') || undefined));
   if (p === '/api/projects' || p.startsWith('/api/projects/')) return handleProjects(req, res, p, url, projectsCtx);
   if (p === '/api/uploads' && req.method === 'POST') {
+    // Small files in one go; larger ones in parts: ?size= announces the file, then ?part=<id>&offset=.
+    const q = url.searchParams;
     try {
+      if (q.has('size')) return json(res, 200, await uploads.begin(q.get('name'), req.headers['content-type'], Number(q.get('size'))));
+      if (q.has('part')) return json(res, 200, await uploads.add(q.get('part'), Number(q.get('offset')), await readRaw(req, MAX_PART)));
       const data = await readRaw(req, MAX_FILE);
       if (!data.length) return json(res, 400, { error: 'empty file' });
-      return json(res, 200, await uploads.save(url.searchParams.get('name'), req.headers['content-type'], data));
-    } catch (e) { return json(res, e.status || 400, { error: e.status === 413 ? `Files can be up to ${MAX_FILE / 1048576} MB.` : e.message }); }
+      return json(res, 200, await uploads.save(q.get('name'), req.headers['content-type'], data));
+    } catch (e) { return json(res, e.status || 400, { error: e.message === 'file too large' ? `Files can be up to ${MAX_FILE / 1048576} MB.` : e.message }); }
   }
   if (p === '/api/pcs' || p.startsWith('/api/pcs/')) {
     if (!pcs) return json(res, 200, { hosted: false, pcs: [] });
@@ -1360,7 +1365,7 @@ async function startQueued(c, tries = 0) {
   if (empty) startQueued(c); // nothing to send in that one: the next
 }
 
-async function startAsk(c, body, files, prompt, now, viewer) {
+async function startAsk(c, body, attached, prompt, now, viewer) {
   // steered: messages sent into this reply; taken: how many of the turn's messages Claude has read (its first is the prompt)
   const t = { events: [], done: false, subs: new Set(), abort: new AbortController(), doneAt: 0, n: ++turnSeq, steered: [], taken: 0 };
   turns.set(c.id, t);
@@ -1372,8 +1377,10 @@ async function startAsk(c, body, files, prompt, now, viewer) {
   const permission = PERMS.test(body.permission || '') ? body.permission : undefined;
   if (c.newSession && c.title === 'New chat') c.title = '⇢ ' + prompt.slice(0, 70);
   c.messages.push({ role: 'user', text: prompt, ts: now, focusId: body.focus_id || undefined, fullTools: fullTools || undefined,
-    attachments: files.length ? files.map(({ id, name, type, size }) => ({ id, name, type, size })) : undefined });
+    attachments: attached.length ? attached.map(({ id, name, type, size }) => ({ id, name, type, size })) : undefined });
   // Attachments for the PC travel inside the job (hosted) or are already on this disk (local).
+  // A video goes in as stills, which Claude can look at.
+  const { files, note: videoNote } = withStills(attached, HOSTED && c.mode === 'pc' ? MAX_JOB : Infinity);
   let pcFiles;
   if (c.mode === 'pc' && files.length) {
     if (HOSTED) {
@@ -1417,7 +1424,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         record(event, data);
       }, c.sessionId);
       let relay = null;
-      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true || behind, answering: body.answering === true, stopWork: body.stop_work === true || undefined, ...pcFiles, prompt, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
+      const job = { id: crypto.randomUUID(), allowRules: c.allowRules?.length ? c.allowRules : undefined, sessionId: c.sessionId, cwd: c.cwd, pcId: c.pc || index.get(c.sessionId)?.pc || 'default', asMe: body.as_me === true || behind, answering: body.answering === true, stopWork: body.stop_work === true || undefined, ...pcFiles, prompt: prompt + videoNote, model: body.model, effort: body.effort, fullTools, permission, newSession: c.newSession === true, fork: c.newSession === true ? c.fork || undefined : undefined,
           resumeAt: !c.newSession && UUID.test(body.rewind_at || '') ? body.rewind_at : undefined,
           restoreAt: !c.newSession && UUID.test(body.restore_files_at || '') ? body.restore_files_at : undefined, addToDesktop: c.newSession === true && body.add_to_desktop !== false, ultracode: body.ultracode === true || undefined, fast: body.fast === true || undefined };
       Object.assign(t, { job, conv: c, prompts: new Map() });
@@ -1454,7 +1461,7 @@ async function startAsk(c, body, files, prompt, now, viewer) {
         throw new Error(`Claude on ${pcNameOf(c.pc)} exited (code ${code})${why ? ': ' + why : ''}`);
       }
     } else {
-      let lensPrompt = prompt;
+      let lensPrompt = prompt + videoNote;
       if (files.length) {
         const placed = [];
         for (const f of files) {

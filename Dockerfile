@@ -2,9 +2,9 @@
 # linux-x64 Claude binary as an optional npm package.
 FROM node:24-bookworm-slim
 
-# Tools for Claude's shell when "Full tools" is on.
+# Tools for Claude's shell when "Full tools" is on; ffmpeg takes stills from attached videos.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git curl ca-certificates python3 openssh-client jq less procps ripgrep \
+ && apt-get install -y --no-install-recommends git curl ca-certificates python3 openssh-client jq less procps ripgrep ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
