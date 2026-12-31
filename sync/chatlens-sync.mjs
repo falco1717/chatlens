@@ -26,7 +26,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relayToDesktop } from '../lib/relay.mjs';
 import { refreshDesktopApp, desktopSidebar, desktopEnvironments, addToDesktopApp } from '../lib/desktop.mjs';
-import { claudeExe, onClaudeChoice, STANDALONE_CLAUDE, readModels, readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, seedFork, turnEnv } from '../lib/pcjobs.mjs';
+import { claudeExe, onClaudeChoice, STANDALONE_CLAUDE, readModels, readUsage, askBtw, readMemory, saveMemory, snapshotTracked, finishSnapshot, undoFiles, listFiles, renameChat, gitInfo, pictureJob, seedFork, turnEnv } from '../lib/pcjobs.mjs';
 import { projectJob } from '../lib/pcprojects.mjs';
 import { promptArgs, promptSession, answerPrompt, isReadOnly } from '../lib/prompts.mjs';
 import { LiveCli, liveCli, reusable, steerJob, sweepForDesktop, backgroundFor, desktopBackground, DESKTOP_WORK, killTree, anyLiveCli, stopAllCli } from '../lib/livecli.mjs';
@@ -378,8 +378,8 @@ async function runJob(ch, job) {
   const post = (buf) => (posted = posted.then(() => ch.request({ op: 'event', job: job.id }, buf)).catch(() => {}));
   const send = (obj) => post(Buffer.from(JSON.stringify(obj) + '\n'));
   const fail = (error) => { log('job', job.id, 'refused:', error); return send({ type: 'chatlens_exit', code: -1, error }); };
-  // Small jobs: plan usage (/usage), the model list, side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat, git in a project's folder.
-  if (job.kind === 'usage' || job.kind === 'models' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git' || job.kind === 'project') {
+  // Small jobs: plan usage (/usage), the model list, side questions (/btw), memory files (/memory), undoing a file restore, files for @-mentions, renaming a chat, git in a project's folder, pictures Claude made.
+  if (job.kind === 'usage' || job.kind === 'models' || job.kind === 'btw' || job.kind === 'memory' || job.kind === 'memory-save' || job.kind === 'undo-files' || job.kind === 'list-files' || job.kind === 'rename' || job.kind === 'git' || job.kind === 'project' || job.kind === 'picture') {
     const exe = claudeExe(CFG.claude);
     let r;
     try {
@@ -392,10 +392,11 @@ async function runJob(ch, job) {
         : job.kind === 'rename' ? await renameChat(job)
         : job.kind === 'git' ? await gitInfo(job)
         : job.kind === 'project' ? await projectJob(job)
+        : job.kind === 'picture' ? await pictureJob(job)
         : await undoFiles(job.token);
     } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
     await send({ type: 'chatlens_job_result', kind: job.kind, ...r });
-    if ((job.kind !== 'list-files' && !/^(status|folders)$/.test(job.kind === 'project' ? job.what : '')) || !r.ok) log('job', job.id, job.kind === 'project' ? `project ${job.what}` : job.kind, r.ok ? 'done' : 'failed: ' + (r.detail || '')); // file lists come with each @ keystroke
+    if ((job.kind !== 'list-files' && job.kind !== 'picture' && !/^(status|folders)$/.test(job.kind === 'project' ? job.what : '')) || !r.ok) log('job', job.id, job.kind === 'project' ? `project ${job.what}` : job.kind, r.ok ? 'done' : 'failed: ' + (r.detail || '')); // file lists come with each @ keystroke
     return send({ type: 'chatlens_exit', code: 0 });
   }
   // Put files back the way they were at one of your messages (code-only rewind).

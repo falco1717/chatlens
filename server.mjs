@@ -16,6 +16,7 @@ import { PcRegistry } from './lib/pcs.mjs';
 import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_PART, MAX_JOB } from './lib/uploads.mjs';
 import { withStills } from './lib/video.mjs';
+import { Pictures, mayHavePictures } from './lib/pics.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 import { PushService, handlePush } from './lib/push.mjs';
 import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
@@ -47,6 +48,7 @@ function originOf(req) {
 const WORKSPACE = process.env.CHATLENS_WORKSPACE || path.join(ROOT, 'workspace');
 const DATA = process.env.CHATLENS_DATA_DIR || path.join(ROOT, 'data');
 const CONV_FILE = path.join(DATA, 'conversations.json');
+const pictures = new Pictures(path.join(DATA, 'pictures'), (job) => pcJob(job)); // pictures Claude made on a PC
 const uploads = new Uploads(path.join(DATA, 'uploads'), { keepVideos: !HOSTED });
 const downloadLinks = new DownloadLinks(DATA);
 // The data folders are made on first start; a bind-mounted folder must belong to the container's user.
@@ -471,6 +473,7 @@ function viewEntry(m) {
   if (viewEntry.dead?.has(m.uuid)) e.dead = true;
   if (m.role === 'assistant') {
     e.text = m.text; e.error = m.error || undefined;
+    if (mayHavePictures(m.text)) e.pics = true; // the page asks which are there when it comes into view
     // Thinking: how long it took and its first line; the rest is fetched when opened.
     if (m.thought) e.think = { ms: m.thinkMs || 0, head: (m.thinking || '').trim().split('\n')[0].slice(0, 160), len: (m.thinking || '').length };
     if (m.tools.length) e.tools = m.tools.map((t, _k, _a, whole = PLAN_TOOLS.test(t.name)) => ({ id: t.id, name: t.name, input: whole ? t.input : clip(t.input, 400), more: (!whole && t.input.length > 400) || undefined, q: t.full || undefined, stat: t.stat, failed: t.failed || undefined, push: (/^(Bash|PowerShell)$/.test(t.name) && GIT_PUSH.test(t.input.replace(/\\n/g, '\n'))) || undefined }));
@@ -763,6 +766,18 @@ async function handle(req, res) {
     if (req.headers['sec-fetch-site'] && !/^(same-origin|none)$/.test(req.headers['sec-fetch-site'])) { res.writeHead(403); return res.end(); }
     return sendImage(res, im[1], Number(im[2]), Number(im[3]));
   }
+  // A picture Claude made on the PC (one found for a reply of this chat; see /api/pictures below).
+  if (req.method === 'GET' && (im = p.match(/^\/picture\/([\w-]+)\/([0-9a-f]{24})$/))) {
+    if (req.headers['sec-fetch-site'] && !/^(same-origin|none)$/.test(req.headers['sec-fetch-site'])) { res.writeHead(403); return res.end(); }
+    const s = index.get(im[1]);
+    if (!s) { res.writeHead(404); return res.end(); }
+    try {
+      const { file, type } = await pictures.open(s, im[2], url.searchParams.has('small'));
+      const body = await fsp.readFile(file);
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'private, max-age=604800, immutable', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(body);
+    } catch (e) { res.writeHead(e.status || 500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(e.status ? e.message : 'The picture could not be read.'); }
+  }
   if (!p.startsWith('/api/')) { res.writeHead(404); return res.end('Not found'); }
   // CSRF guard: a custom header forces a CORS preflight, which we never grant.
   if (req.headers['x-chatlens'] !== '1') return json(res, 403, { error: 'missing X-ChatLens header' });
@@ -1052,6 +1067,12 @@ async function handle(req, res) {
     return json(res, 200, live);
   }
   // @-mentions: files and folders in a chat's folder, listed on its PC. A new chat passes its folder and PC.
+  // Which pictures named in a reply are on the chat's PC.
+  if ((m = p.match(/^\/api\/pictures\/([\w-]+)\/(\d+)$/))) {
+    const s = index.get(m[1]);
+    if (!s) return json(res, 404, { error: 'chat not found' });
+    return json(res, 200, await pictures.find(s, Number(m[2]), url.searchParams.has('again')));
+  }
   if (p === '/api/files') {
     const sid = url.searchParams.get('session');
     if (sid && !index.get(sid)) await index.ensureFresh();

@@ -430,6 +430,8 @@ function buildEntry(e, prefix = 'e', sid = '') {
     if (e._plumb || plumbing(e)) div.classList.add('hidden');
   } else if (!visible(e)) div.classList.add('hidden');
   div.innerHTML = entryHTML(e, prefix, sid);
+  const made = div.querySelector('.madePics');
+  if (made) showMadePics(made);
   if (e.role === 'assistant') {
     const tools = actTools(e);
     // Only thinking in it: shown in the Thinking and Verbose views.
@@ -1090,6 +1092,45 @@ function imgsHTML(e, sid, from = 0, to = e.imgs) {
   const id = sid || state.chat?.session_id;
   return `<div class="imgs">${Array.from({ length: to - from }, (_, k) => k + from).map((k) => `<button type="button" class="thumb" data-src="/img/${id}/${e.i}/${k}" aria-label="Open image ${k + 1}"><img loading="lazy" alt="" src="/img/${id}/${e.i}/${k}"></button>`).join('')}</div>`;
 }
+// Pictures Claude made on the PC and named in a reply: asked for when the reply comes into view, shown under it.
+const madePics = new Map(); // "<chat>/<entry>" -> { pics, offline, at }
+const madeSeen = new IntersectionObserver((xs) => xs.forEach((x) => { if (x.isIntersecting) { madeSeen.unobserve(x.target); loadMadePics(x.target); } }), { rootMargin: '300px' });
+function showMadePics(el) {
+  const got = madePics.get(`${el.dataset.chat}/${el.dataset.n}`);
+  if (got) drawMadePics(el, got);
+  if (!got || got.offline || Date.now() - got.at > 60e3) madeSeen.observe(el);
+}
+async function loadMadePics(el, again) {
+  const key = `${el.dataset.chat}/${el.dataset.n}`;
+  let r;
+  try { r = await api(`/api/pictures/${key}${again ? '?again' : ''}`); } catch { return; }
+  r.at = Date.now();
+  madePics.set(key, r);
+  if (!el.isConnected) return;
+  const t = $('#transcript'), atEnd = t.scrollHeight - t.scrollTop - t.clientHeight < 160;
+  drawMadePics(el, r);
+  if (atEnd && t.contains(el)) t.scrollTop = t.scrollHeight;
+}
+function drawMadePics(el, { pics, offline }) {
+  const sig = JSON.stringify([pics, !!offline]);
+  if (el.dataset.sig === sig) return; // (a picture being loaded isn't started over)
+  el.dataset.sig = sig;
+  const at = (p) => `/picture/${el.dataset.chat}/${p.id}`;
+  el.innerHTML = (pics.length ? `<div class="madeGrid${pics.length === 1 ? ' one' : ''}">${pics.map((p) => `<button type="button" class="thumb" data-src="${at(p)}" data-name="${esc(p.name)}" title="${esc(p.name)}" aria-label="Open ${esc(p.name)}"><img loading="lazy" alt="" src="${at(p)}?small"><span class="cap">${esc(p.name)}</span></button>`).join('')}</div>` : '')
+    + (offline && !pics.length ? `<div class="madeOff">Pictures named here are on the PC, which isn’t answering. <button type="button" class="linkBtn" data-made-again title="${esc(offline)}">Try again</button></div>` : '');
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-made-again]');
+  if (!b) return;
+  const el = b.closest('.madePics');
+  b.disabled = true; b.textContent = 'Asking…'; delete el.dataset.sig;
+  loadMadePics(el, true);
+});
+// A picture that didn't arrive (PC off, file gone): say so on its tile; a click tries again.
+document.addEventListener('error', (e) => {
+  const th = e.target.tagName === 'IMG' && e.target.closest?.('.madePics .thumb');
+  if (th) { th.classList.add('gone'); th.querySelector('.cap').textContent = `${th.dataset.name} · couldn’t load, tap to try again`; }
+}, true);
 function entryHTML(e, prefix = 'e', sid = '') {
   // Only system notes and messages from elsewhere get a label; the rest reads like the app.
   let who = '';
@@ -1104,7 +1145,7 @@ function entryHTML(e, prefix = 'e', sid = '') {
     if (e.error) return turnErrorHTML(e);
     if (isNoResponse(e)) return '<div class="statusRow stopRow">You stopped Claude’s response</div>'; // Claude Code's stand-in reply after a stop
     const cards = (e.tools || []).map((t) => decisionHTML(e, t)).filter(Boolean).join('') + planLinesHTML(e) + sessionCardsHTML(e, sid);
-    return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
+    return `${thinkHTML(e, sid)}<div class="body">${e.text ? md(e.text) : ''}</div>${e.pics && (sid || !state.chat?.subagent) ? `<div class="madePics" data-chat="${esc(sid || state.chat?.session_id || '')}" data-n="${e.i}"></div>` : ''}${cards}${e.text && !sid && !state.chat?.subagent ? `<div class="aActions"><button type="button" class="iconBtn" data-copy="${e.i}" title="Copy" aria-label="Copy"><svg><use href="#i-copy"/></svg></button><button type="button" class="iconBtn retryBtn" data-retry="${e.i}" title="Retry: send your last message again" aria-label="Retry"><svg><use href="#i-retry"/></svg></button></div>` : ''}`;
   }
   if (e.role === 'user' && !e.meta && NOTES.test(e.text || '')) {
     // Attachments sent from ChatLens: show them as chips, not as file paths; a video's stills fold up behind it.
@@ -3393,15 +3434,41 @@ document.querySelectorAll('.micBtn:not(.voiceBtn)').forEach((b) => {
 });
 
 // ---------------- pictures: full size on click ----------------
+let lbSet = [], lbAt = 0; // the pictures shown together with the open one
+function lightboxShow(at) {
+  lbAt = (at + lbSet.length) % lbSet.length;
+  const th = lbSet[lbAt], name = th.dataset.name || '', many = lbSet.length > 1;
+  let lb = $('#lightbox');
+  if (!lb) {
+    lb = document.createElement('div'); lb.id = 'lightbox';
+    lb.onclick = (e) => {
+      const go = e.target.closest('[data-lb]');
+      if (go) lightboxShow(lbAt + Number(go.dataset.lb)); else if (!e.target.closest('a')) lb.classList.add('hidden');
+    };
+    document.body.appendChild(lb);
+  }
+  const arrow = (d, label) => `<button type="button" class="lbGo ${d < 0 ? 'prev' : 'next'}" data-lb="${d}" aria-label="${label}">${d < 0 ? '‹' : '›'}</button>`;
+  lb.innerHTML = `<img src="${esc(th.dataset.src)}" alt="${esc(name)}">${many ? arrow(-1, 'Previous picture') + arrow(1, 'Next picture') : ''}`
+    + (name ? `<div class="lbBar"><span>${esc(name)}${many ? ` · ${lbAt + 1} of ${lbSet.length}` : ''}</span><a href="${esc(th.dataset.src)}" download="${esc(name)}">Save</a></div>` : '');
+  lb.classList.remove('hidden');
+}
 document.addEventListener('click', (e) => {
   const th = e.target.closest('.thumb');
   if (!th) return;
-  let lb = $('#lightbox');
-  if (!lb) { lb = document.createElement('div'); lb.id = 'lightbox'; lb.onclick = () => lb.classList.add('hidden'); document.body.appendChild(lb); }
-  lb.innerHTML = `<img src="${esc(th.dataset.src)}" alt="">`;
-  lb.classList.remove('hidden');
+  if (th.classList.contains('gone')) { // try again
+    th.classList.remove('gone'); th.querySelector('.cap').textContent = th.dataset.name;
+    const img = th.querySelector('img'); img.src = `${th.dataset.src}?small&t=${Date.now()}`;
+    return;
+  }
+  lbSet = [...(th.closest('.imgs, .madeGrid') || th.parentElement).querySelectorAll('.thumb:not(.gone)')];
+  lightboxShow(lbSet.indexOf(th));
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#lightbox')?.classList.add('hidden'); });
+document.addEventListener('keydown', (e) => {
+  const lb = $('#lightbox');
+  if (!lb || lb.classList.contains('hidden')) return;
+  if (e.key === 'Escape') lb.classList.add('hidden');
+  else if (lbSet.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); lightboxShow(lbAt + (e.key === 'ArrowLeft' ? -1 : 1)); }
+});
 
 // ---------------- the side panel: chat details or the assistant ----------------
 state.sideTab = ls.get('sideTab', 'details');

@@ -39,6 +39,8 @@ when it's done. It looks and works like the Code tab of the Claude desktop app.
   with one script.
 - **Attachments, usage, mobile.** Attach files and pictures (up to 25 MB each) and videos such as .mov and .mp4 (up to
   500 MB; Claude gets up to 12 stills from each, no sound), see your plan's usage limits, and use it on a phone or tablet (installable as an app).
+- **Pictures Claude made.** Pictures a reply names (renders, charts, screenshots saved on the PC) show under it, on the phone
+  too: ChatLens fetches them from the PC over its own link, and nothing is uploaded anywhere else.
 - **Self-hosting.** One Docker Compose file, built-in sign-in, optional automatic HTTPS with Caddy, PCs attached
   from Settings with a one-line PowerShell command.
 
