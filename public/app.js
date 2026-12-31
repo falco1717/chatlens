@@ -3581,6 +3581,7 @@ function renderDetails() {
     const rows = [
       u?.five_hour ? bar('5-hour limit', u.five_hour.utilization, `<small>${esc(resetText(u.five_hour))}</small>`) : '',
       u?.seven_day ? bar('Weekly · All models', u.seven_day.utilization, `<small>${esc(resetText(u.seven_day))}</small>`) : '',
+      ...(u?.extra || []).map((x) => bar(`Weekly · ${x.name}`, x.utilization, `<small>${esc(resetText(x))}</small>`)),
       ctx && !ctx.compacted ? bar('Context', ctx.used / ctx.window, `<small>${fmtTokens(ctx.used)} / ${fmtTokens(ctx.window)}</small>`) : '',
     ];
     html += rSec('usage', 'Usage', u?.five_hour ? pct(u.five_hour.utilization) : '', rows.join(''));
@@ -4268,11 +4269,11 @@ function agoText(iso) {
 // "Resets at 4:20 AM" (today) or "Resets Sat 5:00 PM"; from a time or from /usage's "Dec 19, 4:20am"
 function resetText(x) {
   let d = x.resetsAt ? new Date(x.resetsAt * 1000) : null;
-  const m = !d && /^([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(x.resetsLabel || '');
+  const m = !d && /^([A-Z][a-z]{2}) (\d{1,2}),(?: (\d{4}),)? (\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(x.resetsLabel || ''); // "Dec 31, 2:30pm", "Jan 2, 2027, 5pm"
   if (m) {
     const now = new Date();
-    d = new Date(`${m[1]} ${m[2]} ${now.getFullYear()} ${m[3]}:${m[4] || '00'} ${m[5]}`);
-    if (d - now < -180 * 86400e3) d.setFullYear(now.getFullYear() + 1);
+    d = new Date(`${m[1]} ${m[2]} ${m[3] || now.getFullYear()} ${m[4]}:${m[5] || '00'} ${m[6]}`);
+    if (!m[3] && d - now < -180 * 86400e3) d.setFullYear(now.getFullYear() + 1);
   }
   if (!d || isNaN(d)) return x.resetsLabel ? 'Resets ' + x.resetsLabel : '';
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });

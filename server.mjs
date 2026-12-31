@@ -17,6 +17,7 @@ import { sessionRules } from './lib/prompts.mjs';
 import { Uploads, attachmentNote, MAX_FILE, MAX_PART, MAX_JOB } from './lib/uploads.mjs';
 import { withStills } from './lib/video.mjs';
 import { Pictures, mayHavePictures } from './lib/pics.mjs';
+import { parseUsageText, freshExtra } from './lib/usage.mjs';
 import { SidebarState, decorateRows, handleSidebar, retryTitles } from './lib/sidebar.mjs';
 import { PushService, handlePush } from './lib/push.mjs';
 import { Auth, authMode, unknownHostPage } from './lib/auth.mjs';
@@ -147,7 +148,7 @@ function noteUsage(info) {
   const w = info?.unifiedWindows;
   if (!w || (!w.five_hour && !w.seven_day)) return;
   const pick = (x) => (x ? { utilization: Number(x.utilization) || 0, resetsAt: Number(x.resetsAt) || null, status: x.status || null } : null);
-  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), extra: usage?.extra || [], status: info.status || null, fast: usage?.fast, at: new Date().toISOString() };
+  usage = { five_hour: pick(w.five_hour), seven_day: pick(w.seven_day), extra: freshExtra(usage), extraAt: usage?.extraAt, plan: usage?.plan, status: info.status || null, fast: usage?.fast, at: new Date().toISOString() };
   fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
 }
 onRateLimit(noteUsage);
@@ -156,15 +157,6 @@ function noteFast(o) {
   if (!o?.fast_mode_state) return;
   usage = { ...(usage || {}), fast: { state: o.fast_mode_state, reason: o.fast_mode_disabled_reason || null, at: new Date().toISOString() } };
   fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {});
-}
-// Live numbers straight from Claude Code's /usage on the PC (what the desktop app shows).
-function parseUsageText(text) {
-  const row = (re) => { const m = re.exec(text); return m ? { utilization: Number(m[1]) / 100, resetsLabel: m[2].trim() } : null; };
-  const five = row(/^Current session: (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/m);
-  const week = row(/^Current week \(all models\): (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/m);
-  const extra = [...text.matchAll(/^Current week \(([^)]+)\): (\d+)% used · resets (.+?)(?: \([^)]*\))?\s*$/gm)]
-    .filter((m) => m[1] !== 'all models').map((m) => ({ name: m[1], utilization: Number(m[2]) / 100, resetsLabel: m[3].trim() }));
-  return five || week ? { five_hour: five, seven_day: week, extra, at: new Date().toISOString(), live: true } : null;
 }
 // The PC asked about things that aren't one chat's (Claude Code's model list, plan usage): the SSH-synced
 // PC, or else the PC that synced last (a server with only PCs added from Settings has no 'default').
@@ -229,7 +221,9 @@ function refreshLiveUsage() {
   usageFetch = pcJob({ kind: 'usage', pcId: mainPc() })
     .then((got) => {
       const u = got?.ok && parseUsageText(got.text || '');
-      if (u) { usage = { ...u, plan: got.plan || null, fast: got.fast ? { ...got.fast, at: new Date().toISOString() } : usage?.fast }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
+      if (!u) console.log('Plan usage not readable:', got?.detail || String(got?.text || 'no answer').slice(0, 300));
+      // (a line that couldn't be read keeps its last number)
+      if (u) { usage = { ...u, five_hour: u.five_hour || usage?.five_hour || null, seven_day: u.seven_day || usage?.seven_day || null, plan: got.plan || null, fast: got.fast ? { ...got.fast, at: new Date().toISOString() } : usage?.fast }; fs.writeFile(USAGE_FILE, JSON.stringify(usage), () => {}); }
     }, () => {})
     .finally(() => { usageFetch = null; });
 }
