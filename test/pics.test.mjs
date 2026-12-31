@@ -23,7 +23,8 @@ test('leaves web addresses, network paths and patterns alone', () => {
   assert.equal(mayHavePictures('I changed app.js and C:\\work\\x.js'), false);
   assert.equal(mayHavePictures('see data.png.json'), false);
   assert.equal(mayHavePictures('The pictures are in `C:\\work\\out`'), true);
-  assert.equal(mayHavePictures('The image was rebuilt.\nIts log is in `/opt/app/logs`'), false);
+  assert.equal(mayHavePictures('I made seven pictures.\n\n**Open the folder:** `C:\\work\\out_L`'), true);
+  assert.equal(mayHavePictures('The image was rebuilt.\nIts logs are at `/opt/app/logs`'), false);
 });
 test('looks in the folders used before the reply, newest first', () => {
   const s = { id: 'x', cwd: 'C:\\w', messages: [{ role: 'user', ts: '2026-01-01T00:00:00Z', text: 'draw' },
@@ -32,6 +33,10 @@ test('looks in the folders used before the reply, newest first', () => {
   const r = pictureSearch(s, 3);
   assert.deepEqual([r.names, r.near, r.since], [['a.png'], ['/c/w/new', 'C:\\w\\old'], '2026-01-01T00:00:00Z']);
   assert.equal(pictureSearch(s, 0), null);
+  // a message sent while Claude was working on it is not where the work began
+  s.messages.push({ role: 'user', ts: '2026-01-01T01:00:00Z', text: 'an L desk' }, reply('Working', { tools: [{ name: 'Bash', input: '{}' }] }),
+    { role: 'user', ts: '2026-01-01T01:05:00Z', text: 'and a fridge' }, reply('', { tools: [{ name: 'Bash', input: '{}' }] }), reply('Here is `b.png`.'));
+  assert.equal(pictureSearch(s, 8).since, '2026-01-01T01:00:00Z');
 });
 test('the PC finds and reads them, and only pictures', async (t) => {
   const d = tmp(t), out = path.join(d, 'out'), old = path.join(d, 'old');
@@ -45,6 +50,9 @@ test('the PC finds and reads them, and only pictures', async (t) => {
   // only a folder named: what turned up there meanwhile
   const past = new Date(Date.now() - 3600e3); fs.utimesSync(path.join(old, '1.png'), past, past);
   assert.deepEqual(await find({ dirs: [old], since: new Date(Date.now() - 60e3).toISOString(), until: new Date().toISOString() }), ['old/2.png']);
+  // one picture named, the rest of the set in the folder named with it
+  for (const f of ['10.png', '3.png']) fs.writeFileSync(path.join(old, f), PNG);
+  assert.deepEqual(await find({ names: ['3.png'], dirs: [old], since: new Date(Date.now() - 60e3).toISOString(), until: new Date().toISOString() }), ['old/2.png', 'old/3.png', 'old/10.png']);
   const r = await pictureJob({ what: 'read', path: path.join(out, '1.png'), at: 10, len: 20 });
   assert.deepEqual([r.ok, r.size, Buffer.from(r.data, 'base64')], [true, PNG.length, PNG.subarray(10, 30)]);
   assert.equal((await pictureJob({ what: 'read', path: path.join(out, 'fake.png'), at: 0, len: 99 })).ok, false);
